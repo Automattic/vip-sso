@@ -374,7 +374,7 @@ do_action( 'vip_sso_two_factor_refused', WP_User|null $user, string $reason )
 ```
 
 - **When it runs:** each time the requirement refuses or ends a sign-in, including when the matching `two_factor_refused` audit line is skipped because one was already written in the last hour.
-- **Parameters:** `$user` (`WP_User` or `null`) is the user when known. `$reason` (string) is `unenrolled` (no second factor that counts, and no setup pass), `unavailable` (Two Factor or a method VIP SSO calls on it is missing), `expired` (the challenge is missing, wrong, past its 10 minutes, or already used), or `kill_switch` (the challenge page was requested while the [kill switch](kill-switch.md) is on).
+- **Parameters:** `$user` (`WP_User` or `null`) is the user when known. `$reason` (string) is `unenrolled` (no second factor that counts, and no setup pass), `unavailable` (Two Factor or a method VIP SSO calls on it is missing), `expired` (the challenge is missing, wrong, past its 10 minutes, or already used), `kill_switch` (the challenge page was requested while the [kill switch](kill-switch.md) is on), or `too_many_attempts` (the challenge's five code attempts are used). For `kill_switch`, `$user` is `null` unless the request carried the challenge's real cookie.
 - **Related:** the `two_factor_refused` [audit line](audit-log.md#audit-events).
 
 ## WP Simple SAML hooks

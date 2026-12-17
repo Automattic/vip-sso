@@ -23,6 +23,13 @@
  *    deliberately exempt is refused wherever the per-site gate runs
  *    (Security\should_refuse_session()).
  *
+ * 4. Enrollment provenance (RT-P-02): Two Factor's enabled providers are
+ *    network-wide user meta, so a factor enrolled in a session that never
+ *    passed a code (a setup or incomplete SAML session on a site that requires
+ *    the factor, or any session on a site that does not) is stamped
+ *    (note_enrollment()). A site in `refuse` mode does not count a stamped
+ *    provider (challenge_providers()); a passed challenge clears the stamp.
+ *
  * Off by default; then nothing here changes a request. Users without an
  * accepted factor are handled per 3.5 of the plan: `none`, `setup` (built in
  * TwoFactorSetup) or `refuse`.
@@ -31,6 +38,8 @@
  */
 
 namespace WPVIP\SSO\TwoFactor;
+
+use WPVIP\SSO\Store;
 
 use function WPVIP\SSO\Security\log_event;
 
@@ -58,11 +67,26 @@ const CHALLENGE_ACTION = 'vip_sso_2fa';
 /** Seconds a challenge lives: Two Factor's own login nonce lifetime. */
 const CHALLENGE_TTL = 600;
 
+/** Failed or judged code attempts one challenge allows; the fifth ends it (RT-P-04). */
+const MAX_ATTEMPTS = 5;
+
+/** Two Factor's enabled-providers user meta (Two_Factor_Core::ENABLED_PROVIDERS_USER_META_KEY). */
+const ENABLED_PROVIDERS_META = '_two_factor_enabled_providers';
+
+/**
+ * Enrollment provenance (RT-P-02): network-wide user meta, one row per
+ * provider key, holding a provider that was enabled in a session that did not
+ * pass a code. Removed when the provider is removed or a passed challenge
+ * uses it.
+ */
+const UNVERIFIED_META = '_vip_sso_2fa_unverified';
+
 /** Session keys this feature owns. */
-const SESSION_COMPLETE = 'vip_saml_2fa';
-const SESSION_SETUP    = 'vip_saml_2fa_setup';
-const SESSION_PENDING  = 'vip_saml_2fa_pending';
-const SESSION_EXEMPT   = 'vip_saml_2fa_exempt';
+const SESSION_COMPLETE  = 'vip_saml_2fa';
+const SESSION_SETUP     = 'vip_saml_2fa_setup';
+const SESSION_SETUP_VIA = 'vip_saml_2fa_setup_via';
+const SESSION_PENDING   = 'vip_saml_2fa_pending';
+const SESSION_EXEMPT    = 'vip_saml_2fa_exempt';
 
 /**
  * Register the hooks. Called from WPVIP\SSO\bootstrap() so a test that loads
@@ -72,6 +96,8 @@ function bootstrap() {
 	add_filter( 'send_auth_cookies', __NAMESPACE__ . '\\veto_pending_cookies', PHP_INT_MAX, 6 );
 	add_filter( 'wp_redirect', __NAMESPACE__ . '\\redirect_to_challenge', PHP_INT_MAX );
 	add_action( 'login_form_' . CHALLENGE_ACTION, __NAMESPACE__ . '\\handle_challenge' );
+	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
+	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
 }
 
 // --- Settings ----------------------------------------------------------------
@@ -197,6 +223,43 @@ function accepted_providers( $user ) {
 }
 
 /**
+ * The provider keys the challenge offers and the outcome counts on this site:
+ * accepted_providers(), and in `refuse` mode without the providers that were
+ * enrolled without a code (RT-P-02), so a factor an IdP-account holder added
+ * from a sibling site's ordinary session is not a factor here. Mode `enroll`
+ * keeps trust on first use: stamped providers count, and a passed challenge
+ * clears the stamp (complete()).
+ *
+ * @param \WP_User $user The user.
+ * @return string[]
+ */
+function challenge_providers( $user ) {
+	$accepted = accepted_providers( $user );
+
+	if ( ! $accepted || 'refuse' !== unenrolled_mode() ) {
+		return $accepted;
+	}
+
+	return array_values( array_diff( $accepted, enrolled_without_code( (int) $user->ID ) ) );
+}
+
+/**
+ * The providers of this user that were enabled in a session that did not pass
+ * a code (the stamp, RT-P-02). Network-wide, whatever site asks. Preflight and
+ * the CLI call this to see which factors a `refuse` site does not count.
+ *
+ * @param int $user_id User ID.
+ * @return string[] Provider keys.
+ */
+function enrolled_without_code( $user_id ) {
+	if ( (int) $user_id < 1 ) {
+		return array();
+	}
+
+	return providers_in( get_user_meta( (int) $user_id, UNVERIFIED_META, false ) );
+}
+
+/**
  * Whether the user must have a factor on this site (scope, 3.5).
  *
  * @param \WP_User $user The user, roles as mapped for this site.
@@ -233,7 +296,7 @@ function outcome_for( $user ) {
 		return 'refuse';
 	}
 
-	if ( accepted_providers( $user ) ) {
+	if ( challenge_providers( $user ) ) {
 		return 'challenge';
 	}
 
@@ -442,9 +505,11 @@ function refusal_message( $reason ) {
 /**
  * One `two_factor_refused` line and the action. Reasons reachable without a
  * signed assertion (`expired`, `unavailable`, `kill_switch`) are limited to
- * one line per site per reason per hour.
+ * one line per site per reason per hour; `unenrolled` and `too_many_attempts`
+ * need a signed assertion (and, for the second, the challenge cookie and its
+ * form token) and are written every time.
  *
- * @param string $reason  unenrolled, unavailable, expired or kill_switch.
+ * @param string $reason  unenrolled, unavailable, expired, kill_switch or too_many_attempts.
  * @param int    $user_id User, 0 when unknown.
  */
 function audit_refused( $reason, $user_id = 0 ) {
@@ -454,11 +519,11 @@ function audit_refused( $reason, $user_id = 0 ) {
 	 * A two-factor requirement refused a sign-in.
 	 *
 	 * @param \WP_User|null $user   The user when known.
-	 * @param string        $reason unenrolled, unavailable, expired or kill_switch.
+	 * @param string        $reason unenrolled, unavailable, expired, kill_switch or too_many_attempts.
 	 */
 	do_action( 'vip_sso_two_factor_refused', $user ? $user : null, $reason );
 
-	if ( 'unenrolled' !== $reason && \WPVIP\SSO\Security\audit_line_recently_written( 'two_factor_refused|' . get_current_blog_id() . '|' . $reason ) ) {
+	if ( ! in_array( $reason, array( 'unenrolled', 'too_many_attempts' ), true ) && \WPVIP\SSO\Security\audit_line_recently_written( 'two_factor_refused|' . get_current_blog_id() . '|' . $reason ) ) {
 		return;
 	}
 
@@ -638,14 +703,16 @@ function serve_challenge() {
 		nocache_headers();
 	}
 
-	$cookie = read_challenge_cookie();
-
 	if ( \WPVIP\SSO\kill_switch_on() ) {
-		if ( $cookie ) {
-			end_challenge( $cookie[0], (int) get_current_blog_id() );
+		// The cookie's user ID is a claim until its secret checks out (CH-01): a
+		// wrong secret deletes nothing and names nobody in the audit line.
+		$known = load_challenge();
+
+		if ( $known ) {
+			end_challenge( (int) $known[0]->ID, (int) get_current_blog_id() );
 		}
 
-		audit_refused( 'kill_switch', $cookie ? $cookie[0] : 0 );
+		audit_refused( 'kill_switch', $known ? (int) $known[0]->ID : 0 );
 		\WPVIP\SSO\Security\refuse_sso_while_killed( 'two_factor' );
 	}
 
@@ -703,10 +770,10 @@ function serve_challenge() {
 		return refusal_page( 'unavailable' );
 	}
 
-	$accepted = accepted_providers( $user );
+	$accepted = challenge_providers( $user );
 
 	if ( ! $accepted ) {
-		// The factor went away since the ACS decided.
+		// The factor went away since the ACS decided, or this site does not count it (RT-P-02).
 		end_challenge( $user->ID );
 		clear_challenge_cookie();
 		audit_refused( 'unenrolled', (int) $user->ID );
@@ -727,16 +794,47 @@ function serve_challenge() {
 		$token  = isset( $_POST['vip_sso_2fa_token'] ) ? sanitize_text_field( wp_unslash( $_POST['vip_sso_2fa_token'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the form token below is the CSRF control (no user, no session, so no nonce).
 		$stored = (string) ( $record['form'] ?? '' );
 
-		// One use: cleared before the code is judged, so a replay finds none.
-		$record['form'] = '';
-		update_user_meta( $user->ID, CHALLENGE_META, $record );
-
 		if ( '' === $token || '' === $stored || ! hash_equals( $stored, hash( 'sha256', $token ) ) ) {
 			end_challenge( $user->ID );
 			clear_challenge_cookie();
 			audit_refused( 'expired', (int) $user->ID );
 
 			return expired_page();
+		}
+
+		// One use, atomically (RT-P-03): the claim row is the arbiter, so of any
+		// number of requests holding this token exactly one goes on. The others
+		// leave the challenge as it is: the winner is judging the code.
+		$spent = claim_form_token( $user, $record );
+
+		if ( Store\UNAVAILABLE === $spent ) {
+			audit_refused( 'unavailable', (int) $user->ID );
+
+			return refusal_page( 'unavailable' );
+		}
+
+		if ( Store\CLAIMED !== $spent ) {
+			audit_refused( 'expired', (int) $user->ID );
+
+			return expired_page();
+		}
+
+		// And cleared, so a later replay finds none.
+		$record['form'] = '';
+		update_user_meta( $user->ID, CHALLENGE_META, $record );
+
+		// This challenge's own cap on judged codes (RT-P-04), taken before the
+		// code is judged so parallel requests cannot judge more than the cap.
+		$attempt = take_attempt( $user, $record );
+
+		if ( $attempt < 0 ) {
+			audit_refused( 'unavailable', (int) $user->ID );
+
+			return refusal_page( 'unavailable' );
+		}
+
+		if ( 0 === $attempt ) {
+			return end_for_attempts( $user );
 		}
 
 		$result = \Two_Factor_Core::process_provider( $provider, $user, true );
@@ -758,6 +856,11 @@ function serve_challenge() {
 				'count'   => (int) get_user_meta( $user->ID, defined( 'Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY' ) ? \Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY : '_two_factor_failed_login_attempts', true ),
 			)
 		);
+
+		// The last attempt failed: the challenge is over, a new one needs a fresh sign-in.
+		if ( $attempt >= MAX_ATTEMPTS ) {
+			return end_for_attempts( $user );
+		}
 	} else {
 		// A GET lets the provider send a code, as Two Factor's own GET does.
 		\Two_Factor_Core::process_provider( $provider, $user, false );
@@ -789,6 +892,71 @@ function pick_provider( $user, array $accepted, $requested ) {
 }
 
 /**
+ * Spend this challenge form token. One INSERT IGNORE into the replay table:
+ * exactly one request holding the token is CLAIMED, any other DUPLICATE (a
+ * read of the record, then a write, would let every request that read first
+ * through: RT-P-03).
+ *
+ * @param \WP_User $user   The user.
+ * @param array    $record The challenge record as this request read it.
+ * @return string Store\CLAIMED, Store\DUPLICATE or Store\UNAVAILABLE.
+ */
+function claim_form_token( $user, array $record ) {
+	return Store\claim(
+		Store\KIND_2FA_FORM,
+		'form|' . (int) $user->ID . '|' . (string) $record['secret'] . '|' . (string) $record['form'],
+		(int) $record['expires'] + 60
+	);
+}
+
+/**
+ * Take the next of this challenge's MAX_ATTEMPTS code attempts: claim slot 1,
+ * then 2 and so on, each one INSERT IGNORE, so the attempt number is the first
+ * slot this request wins and parallel requests cannot share one (RT-P-04). The
+ * counter belongs to the challenge (its cookie secret's hash), so only a new
+ * sign-in assertion gets a fresh one.
+ *
+ * @param \WP_User $user   The user.
+ * @param array    $record The challenge record.
+ * @return int The attempt number 1 to MAX_ATTEMPTS, 0 when none is left, -1 when the store cannot say (fail closed).
+ */
+function take_attempt( $user, array $record ) {
+	for ( $n = 1; $n <= MAX_ATTEMPTS; $n++ ) {
+		$state = Store\claim(
+			Store\KIND_2FA_ATTEMPT,
+			'try|' . (int) $user->ID . '|' . (string) $record['secret'] . '|' . $n,
+			(int) $record['expires'] + 60
+		);
+
+		if ( Store\CLAIMED === $state ) {
+			return $n;
+		}
+
+		if ( Store\UNAVAILABLE === $state ) {
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
+/**
+ * End a challenge whose attempts are spent: record and cookie gone, one
+ * `two_factor_refused` line with reason `too_many_attempts`, the uniform 400
+ * "sign in again" page.
+ *
+ * @param \WP_User $user The user.
+ * @return array status, html.
+ */
+function end_for_attempts( $user ) {
+	end_challenge( $user->ID );
+	clear_challenge_cookie();
+	audit_refused( 'too_many_attempts', (int) $user->ID );
+
+	return expired_page();
+}
+
+/**
  * A passed code: delete the record and cookie, create the real session
  * carrying the SAML data the ACS would have attached, fire Two Factor's own
  * success action (D16) and ours, and redirect to the stored location.
@@ -812,12 +980,22 @@ function complete( $user, array $record, $provider = null, array $extra = array(
 	end_challenge( $user_id );
 	clear_challenge_cookie();
 
+	if ( '' !== $key ) {
+		// A passed challenge with this provider proves the code works here (RT-P-02).
+		delete_user_meta( $user_id, UNVERIFIED_META, $key );
+	}
+
 	if ( defined( 'Two_Factor_Core::USER_RATE_LIMIT_KEY' ) && defined( 'Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY' ) && '' !== $key ) {
 		delete_user_meta( $user_id, \Two_Factor_Core::USER_RATE_LIMIT_KEY );
 		delete_user_meta( $user_id, \Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY );
 	}
 
-	$attach = static function ( $session, $for_user = 0 ) use ( $user_id, $record, $saml, $key, $extra, $now ) {
+	// A setup session knows how it was allowed: an administrator's pass (refuse
+	// mode) or the site's `enroll` mode. Enrollment in a pass session is the
+	// administrator's decision and is not stamped (note_enrollment()).
+	$via = ( '' === $key && isset( $extra[ SESSION_SETUP ] ) ) ? ( 'enroll' === unenrolled_mode() ? 'enroll' : 'pass' ) : '';
+
+	$attach = static function ( $session, $for_user = 0 ) use ( $user_id, $record, $saml, $key, $extra, $now, $via ) {
 		if ( (int) $for_user !== $user_id ) {
 			return $session;
 		}
@@ -834,6 +1012,10 @@ function complete( $user, array $record, $provider = null, array $extra = array(
 			$session[ SESSION_COMPLETE ]    = $now;
 			$session['two-factor-login']    = $now;
 			$session['two-factor-provider'] = $key;
+		}
+
+		if ( '' !== $via ) {
+			$session[ SESSION_SETUP_VIA ] = $via;
 		}
 
 		return array_merge( $session, $extra );
@@ -999,6 +1181,128 @@ function render_page( $title, $inner, $status ) {
 		'status' => (int) $status,
 		'html'   => (string) ob_get_clean(),
 	);
+}
+
+// --- Enrollment provenance (RT-P-02) -----------------------------------------
+
+/**
+ * The provider keys in a stored list: strings only, no empties.
+ *
+ * @param mixed $value A meta value or list of values.
+ * @return string[]
+ */
+function providers_in( $value ) {
+	$keys = array();
+
+	foreach ( (array) $value as $item ) {
+		if ( is_array( $item ) ) {
+			$keys = array_merge( $keys, providers_in( $item ) );
+		} elseif ( is_string( $item ) && '' !== $item ) {
+			$keys[] = $item;
+		}
+	}
+
+	return array_values( array_unique( $keys ) );
+}
+
+/**
+ * Filter callback for `update_user_metadata` and `add_user_metadata`: when the
+ * enabled-providers list gains a provider, stamp it as enrolled without a code
+ * if the session making the change never passed one (RT-P-02). Always returns
+ * `$check` unchanged: this never blocks or alters the write. Providers the
+ * change removes lose their stamp.
+ *
+ * @param mixed  $check     Filter value; returned as is.
+ * @param int    $object_id User ID.
+ * @param string $meta_key  Meta key.
+ * @param mixed  $value     The new value.
+ * @return mixed
+ */
+function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null ) {
+	if ( ENABLED_PROVIDERS_META !== $meta_key || (int) $object_id < 1 ) {
+		return $check;
+	}
+
+	$user_id = (int) $object_id;
+	$new     = providers_in( $value );
+	$old     = providers_in( get_user_meta( $user_id, ENABLED_PROVIDERS_META, true ) );
+	$added   = array_diff( $new, $old );
+
+	foreach ( array_diff( $old, $new ) as $gone ) {
+		delete_user_meta( $user_id, UNVERIFIED_META, $gone );
+	}
+
+	if ( ! $added ) {
+		return $check;
+	}
+
+	$decision = enrollment_decision();
+
+	foreach ( $added as $key ) {
+		if ( 'stamp' === $decision ) {
+			if ( ! in_array( $key, enrolled_without_code( $user_id ), true ) ) {
+				add_user_meta( $user_id, UNVERIFIED_META, $key );
+			}
+		} elseif ( 'clear' === $decision ) {
+			delete_user_meta( $user_id, UNVERIFIED_META, $key );
+		}
+	}
+
+	return $check;
+}
+
+/**
+ * What a provider newly enabled in this request becomes, from the session or
+ * sessions whose cookies authenticated it (the tokens
+ * Security\record_authenticating_cookie() collected, as the session gate reads
+ * them): `clear` when every one passed a code, `stamp` when one did not and
+ * this site does not require the factor, or is a setup session (not one an
+ * administrator's pass allowed), a SAML session without a code or a session
+ * that cannot be read, and `leave` otherwise (no session at all: WP-CLI, cron,
+ * an application password; a password session on a site that requires it; a
+ * pass setup session). A session passed a code when it carries
+ * `vip_saml_2fa` (this challenge) or `two-factor-login` (Two Factor's own).
+ *
+ * @return string `stamp`, `clear` or `leave`.
+ */
+function enrollment_decision() {
+	$user_id = (int) get_current_user_id();
+	$tokens  = $user_id ? ( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array() ) : array();
+
+	if ( ! $tokens || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return 'leave';
+	}
+
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+	$no_code = array();
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		$session = '' === (string) $token ? null : $manager->get( (string) $token );
+
+		if ( is_array( $session ) && ( ! empty( $session[ SESSION_COMPLETE ] ) || ! empty( $session['two-factor-login'] ) ) ) {
+			continue;
+		}
+
+		if ( ! is_array( $session ) ) {
+			$no_code[] = 'stamp';
+		} elseif ( ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time() ) {
+			$no_code[] = 'pass' === ( $session[ SESSION_SETUP_VIA ] ?? '' ) ? 'pass' : 'stamp';
+		} elseif ( ! empty( $session['vip_saml'] ) ) {
+			$no_code[] = 'stamp';
+		} else {
+			$no_code[] = 'other';
+		}
+	}
+
+	if ( ! $no_code ) {
+		return 'clear';
+	}
+
+	if ( ! required() ) {
+		return 'stamp';
+	}
+
+	return in_array( 'stamp', $no_code, true ) ? 'stamp' : 'leave';
 }
 
 // --- The session gate (second layer) -------------------------------------------
