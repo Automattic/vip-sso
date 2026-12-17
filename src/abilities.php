@@ -113,6 +113,23 @@ function register() {
 						'type'        => 'boolean',
 						'description' => 'Whether the Two Factor plugin and the methods VIP SSO calls on it are present. When two-factor is required and this is false, every SSO sign-in is refused.',
 					),
+					'idps'                  => array(
+						'type'        => 'array',
+						'description' => 'The identity providers this site trusts: the primary first, then each additional one that loaded. Key, label, entity ID (user:pass@ redacted) and whether it is offered on this site. Never a certificate, URL or mapping.',
+						'items'       => array(
+							'type'       => 'object',
+							'properties' => array(
+								'key'       => array( 'type' => 'string' ),
+								'label'     => array( 'type' => 'string' ),
+								'entity_id' => array( 'type' => 'string' ),
+								'offered'   => array( 'type' => 'boolean' ),
+							),
+						),
+					),
+					'idps_rejected'         => array(
+						'type'        => 'integer',
+						'description' => 'How many additional identity provider entries were not loaded (a duplicate, an invalid value, or binding off). A count only; wp vip-sso idp list and the preflight idps check say which and why.',
+					),
 				),
 			),
 			'execute_callback'    => __NAMESPACE__ . '\\status',
@@ -305,7 +322,34 @@ function status() {
 		'two_factor_scope'      => $two['scope'],
 		'two_factor_unenrolled' => $two['unenrolled'],
 		'two_factor_available'  => $two['available'],
+		'idps'                  => idp_summary( config_url( $config, array( 'idp', 'entityId' ), '' ) ),
+		'idps_rejected'         => count( \WPVIP\SSO\Idps\rejected() ),
 	);
+}
+
+/**
+ * The `idps` status value: every identity provider this site trusts, from the
+ * registry, with the entity ID redacted like every other URL here. The
+ * primary's entity ID is what the built config carries (a metadata document
+ * has none until it is parsed). `wp vip-sso idp list` prints the full list.
+ *
+ * @param string $primary_entity_id The primary's entity ID, already redacted.
+ * @return array[] key, label, entity_id, offered.
+ */
+function idp_summary( $primary_entity_id ) {
+	$offered = \WPVIP\SSO\Idps\offered();
+	$rows    = array();
+
+	foreach ( \WPVIP\SSO\Idps\all() as $key => $entry ) {
+		$rows[] = array(
+			'key'       => (string) $key,
+			'label'     => (string) $entry['label'],
+			'entity_id' => \WPVIP\SSO\Idps\PRIMARY === $key ? $primary_entity_id : redacted_url( $entry['entity_id'] ),
+			'offered'   => in_array( $key, $offered, true ),
+		);
+	}
+
+	return $rows;
 }
 
 /**

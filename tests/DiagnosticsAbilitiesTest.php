@@ -150,6 +150,8 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		unset( $status['sp_key_source'], $status['sp_key_expires'] );
 		// The two-factor keys, checked on their own below.
 		unset( $status['require_2fa'], $status['two_factor_scope'], $status['two_factor_unenrolled'], $status['two_factor_available'] );
+		// The identity provider list, checked on its own in tests/IdpsStatusTest.php.
+		unset( $status['idps'], $status['idps_rejected'] );
 
 		return $status;
 	}
