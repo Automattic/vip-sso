@@ -303,7 +303,10 @@ class TwoFactorOperatorSurfaceTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( $name . ' is not a recognized value (use all or admins for VIP_SAML_2FA_SCOPE, refuse or enroll for VIP_SAML_2FA_UNENROLLED) and is ignored, so the value on the settings screen applies', $check['message'] );
 		$this->assertSame( [ $name ], $check['detail']['ignored_values'] );
-		$this->assertStringNotContainsString( $raw, (string) json_encode( $check ), 'never the value' );
+
+		if ( '' !== $raw ) { // An empty needle is contained in every string.
+			$this->assertStringNotContainsString( $raw, (string) json_encode( $check ), 'never the value' );
+		}
 	}
 
 	/** @return array<string,array{0:string,1:string}> */

@@ -246,6 +246,7 @@ test.describe( 'RT-P-03: one challenge form token is processed once; the fifth f
 		test.setTimeout( 180000 );
 		setSettings( CLI, { require_2fa: true } );
 		const { secret } = seedTotp( CLI, ids.editor );
+		const before = auditEvents( WEB ).length;
 
 		const context = await browser.newContext();
 		try {
@@ -268,6 +269,13 @@ test.describe( 'RT-P-03: one challenge form token is processed once; the fifth f
 			expect( challengeRecord( CLI, ids.editor ).exists, 'the fifth failure ended the challenge' ).toBe( false );
 			await expect( page.locator( '#authcode' ), 'no code form after the fifth failure' ).toHaveCount( 0 );
 			expect( await hasLoggedInCookie( context, BASE ) ).toBe( false );
+
+			// The cap is the plugin's own counter (one claim slot per judged code, five per challenge),
+			// not Two Factor's failure meta: it ends with its own audit reason.
+			const lines = await auditSince( WEB, before );
+			const capped = lines.filter( ( e ) => 'two_factor_refused' === e.event && e.user_id === ids.editor );
+			expect( capped.map( ( e ) => e.reason ), 'the fifth failure is audited as the attempt cap' ).toContain( 'too_many_attempts' );
+			expect( lines.filter( ( e ) => 'two_factor_failed' === e.event && e.user_id === ids.editor ).length, 'five codes were judged, no more' ).toBe( 5 );
 
 			await page.goto( `${ BASE }/wp-login.php?action=${ CHALLENGE_ACTION }` );
 			await expect( page.getByText( EXPIRED ), 'the old challenge is gone' ).toBeVisible();

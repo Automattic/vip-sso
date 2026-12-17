@@ -32,8 +32,10 @@ const {
  *   passwords, no email change. The user enrolls an authenticator through the real profile UI,
  *   signs out, signs in, and is challenged. The pass is spent. Revoked before use, or between
  *   the page and its button, it gives a 403.
- * - 9: `enroll` mode: the setup session needs no pass, and the platform's own notice shows on
- *   the setup session while the platform enforces 2FA (spec 12, the setup-session half).
+ * - 9: `enroll` mode: the setup session needs no pass, and shows VIP SSO's own setup notice.
+ *   The platform's notice and downgrade are not expected there: the setup session's
+ *   capability limits are stricter than the platform's, and they are already in force when the
+ *   platform looks (plan 3.3 deviation, ruled by SecUnit on verify r1 V-09).
  * - 10: scope `admins`: an unenrolled editor signs in normally; an enrolled editor is
  *   challenged; the exemption ends if the editor becomes an administrator.
  *
@@ -348,8 +350,8 @@ test.describe( '8. refuse mode: a setup pass', () => {
 	} );
 } );
 
-test.describe( '9. enroll mode, and the platform\'s notice on a setup session (spec 12)', () => {
-	test( 'a setup session needs no pass, and VIP\'s own two-factor notice shows while the platform enforces', async ( { page, context } ) => {
+test.describe( '9. enroll mode, and the notice on a setup session', () => {
+	test( 'a setup session needs no pass and shows the plugin\'s own setup notice, not the platform\'s', async ( { page, context } ) => {
 		setSettings( CLI, { require_2fa: true, two_factor_unenrolled: 'enroll' } );
 		wp( CLI, 'option update e2e_2fa_enforce 1' );
 		const before = auditEvents( WEB ).length;
@@ -362,9 +364,10 @@ test.describe( '9. enroll mode, and the platform\'s notice on a setup session (s
 		await page.waitForURL( /\/wp-admin\/profile\.php/, { timeout: 15000 } );
 		await expect( page.locator( '.notice-info' ).filter( { hasText: 'You are signed in to set up two-factor authentication.' } ) ).toBeVisible();
 
-		// The SAML session is not exempt from the platform: the account is downgraded and shown the platform notice.
-		await expect( page.locator( '#vip-2fa-error' ), 'the platform notice' ).toBeVisible();
-		await expect( page.locator( '#adminmenu' ), 'no Plugins menu' ).not.toContainText( 'Plugins' );
+		// Our own capability limits are already in force when the platform looks, so the platform
+		// sees no administrator to downgrade and prints no notice of its own. Nothing is lost: our
+		// limits are stricter, and the notice above is ours. The spec makes no platform-notice claim.
+		await expect( page.locator( '#adminmenu' ), 'no Plugins menu: our limits, not the platform\'s' ).not.toContainText( 'Plugins' );
 
 		const lines = await auditSince( WEB, before );
 		const setup = lines.find( ( e ) => 'two_factor_setup_session' === e.event && e.user_id === ids.target );
@@ -436,8 +439,10 @@ test.describe( '10. scope admins', () => {
 test.describe( '16. axe: the user-edit row and the setup page', () => {
 	const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
 	// Query Monitor's admin bar item and the VIP "A8C Debug" badge are VIP mu-plugin markup (see accessibility.spec.js).
+	// The user-edit screen also carries the Two Factor plugin's own provider select, which has no
+	// accessible name (axe select-name): that markup is the plugin's, not this one's, so it is excluded too.
 	const clean = async ( page, label ) => {
-		const results = await new AxeBuilder( { page } ).withTags( TAGS ).exclude( '#wp-admin-bar-query-monitor' ).exclude( '#wp-admin-bar-root-default' ).analyze();
+		const results = await new AxeBuilder( { page } ).withTags( TAGS ).exclude( '#wp-admin-bar-query-monitor' ).exclude( '#wp-admin-bar-root-default' ).exclude( 'select[name="_two_factor_provider"]' ).analyze();
 		const ours = results.violations
 			.map( ( v ) => ( { id: v.id, nodes: v.nodes.filter( ( n ) => ! n.html.includes( 'a8c-debug' ) ).map( ( n ) => n.target.join( ' ' ) ) } ) )
 			.filter( ( v ) => v.nodes.length );

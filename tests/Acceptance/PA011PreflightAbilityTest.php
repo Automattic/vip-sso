@@ -534,6 +534,35 @@ class PA011PreflightAbilityTest extends TestCase {
 
 		$this->assertTrue( $sp_key, 'status prints the sp_key_source row' );
 
+		// 0.17.0 added the four two-factor rows (tests/TwoFactorOperatorSurfaceTest.php
+		// covers their values). No fixture turns the requirement on. The
+		// availability row follows whether the Two Factor stand-in class is loaded
+		// yet (a single file run, a full run), so it is only checked for a value.
+		foreach ( [
+			'require_2fa'           => 'no',
+			'two_factor_scope'      => 'all',
+			'two_factor_unenrolled' => 'refuse',
+			'two_factor_available'  => null,
+		] as $key => $expected ) {
+			$rows = false;
+
+			foreach ( $output as $call => $entry ) {
+				if ( 'format_items' !== $entry[0] ) {
+					continue;
+				}
+
+				$at = array_search( $key, array_column( $entry[2], 'key' ), true );
+
+				if ( false !== $at ) {
+					$rows = true;
+					null === $expected ? $this->assertContains( $entry[2][ $at ]['value'], [ 'yes', 'no' ], $key ) : $this->assertSame( $expected, $entry[2][ $at ]['value'], $key );
+					array_splice( $output[ $call ][2], $at, 1 );
+				}
+			}
+
+			$this->assertTrue( $rows, "status prints the {$key} row" );
+		}
+
 		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form in the acs_url row, then
 		// hold the rest to the 7e05ba2 bytes with the form that commit printed.

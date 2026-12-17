@@ -23,6 +23,7 @@
 
 namespace WPVIP\SSO\TwoFactorSetup;
 
+use WPVIP\SSO\Store;
 use WPVIP\SSO\TwoFactor;
 
 use function WPVIP\SSO\Security\log_event;
@@ -113,10 +114,6 @@ function serve_setup( $user, array $record, $method ) {
 	$token  = isset( $_POST['vip_sso_2fa_token'] ) ? sanitize_text_field( wp_unslash( $_POST['vip_sso_2fa_token'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the form token below is the CSRF control (no user, no session, so no nonce).
 	$stored = (string) ( $record['form'] ?? '' );
 
-	// One use: cleared before it is judged, so a replay finds none.
-	$record['form'] = '';
-	update_user_meta( $user->ID, TwoFactor\CHALLENGE_META, $record );
-
 	if ( '' === $token || '' === $stored || ! hash_equals( $stored, hash( 'sha256', $token ) ) ) {
 		TwoFactor\end_challenge( $user->ID );
 		TwoFactor\clear_challenge_cookie();
@@ -124,6 +121,28 @@ function serve_setup( $user, array $record, $method ) {
 
 		return TwoFactor\expired_page();
 	}
+
+	// One use, atomically (the same claim row the challenge form uses): of any
+	// number of requests holding this token exactly one goes on. A read of the
+	// record and a later write would let every request that read first through.
+	// The others leave the challenge as it is: the winner is setting up the session.
+	$spent = TwoFactor\claim_form_token( $user, $record );
+
+	if ( Store\UNAVAILABLE === $spent ) {
+		TwoFactor\audit_refused( 'unavailable', (int) $user->ID );
+
+		return TwoFactor\refusal_page( 'unavailable' );
+	}
+
+	if ( Store\CLAIMED !== $spent ) {
+		TwoFactor\audit_refused( 'expired', (int) $user->ID );
+
+		return TwoFactor\expired_page();
+	}
+
+	// And cleared, so a later replay finds none.
+	$record['form'] = '';
+	update_user_meta( $user->ID, TwoFactor\CHALLENGE_META, $record );
 
 	$via = 'enroll' === TwoFactor\unenrolled_mode() ? 'enroll' : 'pass';
 
@@ -419,7 +438,7 @@ function refuse_rest_user_change( $response, $handler = array(), $request = null
 		return $response;
 	}
 
-	if ( 'me' !== $match[1] && (int) $match[1] !== $own ) {
+	if ( 'me' !== strtolower( $match[1] ) && (int) $match[1] !== $own ) {
 		return $response;
 	}
 

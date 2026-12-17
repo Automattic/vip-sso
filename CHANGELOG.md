@@ -23,6 +23,10 @@ VIP SSO can now require WordPress two-factor authentication after an SSO sign-in
 - Turning the requirement on ends every current SSO session that did not pass a second factor: the next request is treated as signed out and the user signs in again. Password sessions are not affected.
 - `VIP_SAML_REQUIRE_2FA` joins the settings that a config source can only turn on, and `VIP_SAML_2FA_SCOPE` and `VIP_SAML_2FA_UNENROLLED` the ones it can only set to `all` and `refuse`. Twelve settings now read as Boolean values.
 
+### Fixed
+
+- **No 500 on application-password or out-of-scope requests (verify V-01, V-02).** The setup-session code asked WordPress who the current user is while WordPress was still working that out, which recursed until PHP ran out of memory. Found in verification before release: every application-password request failed, even with the requirement off, and so did every request of a user outside scope `admins`. The code now skips those checks while the user resolves and applies them after.
+
 ### Security notes
 
 - **Provisioning happens before the challenge.** A valid response creates the account, applies role mapping and profile sync, adds the user to the site and binds the identity before the second factor is asked for. No session exists until the code passes.
@@ -31,6 +35,13 @@ VIP SSO can now require WordPress two-factor authentication after an SSO sign-in
 - **A TOTP code is not phishing resistant.** A real-time proxy can relay it. Use phishing-resistant MFA at the identity provider.
 - **The Email provider does not count as a second factor**, because the code goes to a mailbox that is often the same account an attacker holds. A `vip_sso_two_factor_accepted_providers` callback can add it back.
 - **Two Factor missing refuses every SSO sign-in** while the requirement is on. Recover with `WPVIP_SSO_REQUIRE_2FA` set to `false` (a `VIP_SSO_CONFIG` key or constant is read first, so turn it off there if it sets the value), the kill switch, or `wp vip-sso two-factor allow-setup <user>` for a single user.
+- **Red-team gate findings, fixed before release.**
+  - **RT-P-01, setup session token.** A setup session's limits, and the check that a session is a two-factor session, read the session behind the cookie WordPress validated for the request, never the unvalidated logged-in cookie. A request that carried only the `SECURE_AUTH` cookie no longer gets the user's full role. A signed-in request with no validated token is restricted while its user holds a live setup session.
+  - **RT-P-07, setup session site.** A setup session is valid only on the site that started it. On a subdirectory network, where sibling sites share one sign-in cookie, a sibling refuses it (`two_factor_session_refused`, reason `setup_site`).
+  - **RT-P-02, enrollment provenance.** A second factor enabled in a session that passed no code (a setup session, an incomplete SSO session, or any session on a site that does not require the factor) is stamped in the user's network-wide meta (`_vip_sso_2fa_unverified`). A site in `refuse` mode does not count a stamped factor, so a factor enrolled on a weaker sibling site cannot satisfy a strict one. A passed challenge clears the stamp. The `two_factor` preflight check warns when per-site mode mixes strict and weaker sites.
+  - **RT-P-03 and RT-P-04, one-use token and attempt cap.** The challenge form token, and the setup page's, is spent by one atomic claim in the replay table, so of any number of parallel requests with one token exactly one goes on. A challenge judges at most five codes; the fifth failure ends it (`two_factor_refused`, reason `too_many_attempts`) and a new one needs a new SSO sign-in. The cap is VIP SSO's own counter, so Two Factor's reset of its failure count does not restart guessing. A store that cannot claim fails closed.
+  - **CH-01, challenge record delete.** With the kill switch on, a request with a wrong challenge cookie secret no longer deletes the named user's challenge record or fires `vip_sso_two_factor_refused` for them.
+  - **CH-02, RT-P-05.** The REST setup guard matches routes the way WordPress does, ignoring case. `wp vip-sso two-factor status --user` follows the accepted-providers filter, and the `two_factor` preflight check lists callbacks on `wpcom_vip_two_factor_enforcement_cap` and Two Factor's provider filters.
 - TODO(SecUnit): red-team gate result for 0.17.0 (commit, date, counts).
 
 ## 0.16.0 - 2026-12-16

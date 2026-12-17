@@ -96,6 +96,10 @@ class TwoFactorSetupTest extends TestCase {
 		$_GET    = [];
 		$_COOKIE = [];
 
+		if ( isset( $GLOBALS['wpdb'] ) && method_exists( $GLOBALS['wpdb'], 'reset' ) ) {
+			$GLOBALS['wpdb']->reset(); // The setup POST spends a claim in the replay table; start each test with none.
+		}
+
 		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-2fa-setup' );
 		$this->previous_log = ini_set( 'error_log', $this->log_file );
 	}
@@ -134,11 +138,17 @@ class TwoFactorSetupTest extends TestCase {
 		return $user;
 	}
 
-	private function real_hooks(): void {
+	/**
+	 * The real bootstrap()'s hooks, cut down to the ones an ACS run needs. A test that
+	 * exercises another real hook names it in $also.
+	 *
+	 * @param string[] $also More hook names to keep.
+	 */
+	private function real_hooks( array $also = [] ): void {
 		$GLOBALS['__wp_filters'] = [];
 		\WPVIP\SSO\bootstrap();
 
-		$keep                    = [ 'attach_session_information', 'send_auth_cookies', 'wp_redirect', 'set_logged_in_cookie' ];
+		$keep                    = array_merge( [ 'attach_session_information', 'send_auth_cookies', 'wp_redirect', 'set_logged_in_cookie' ], $also );
 		$GLOBALS['__wp_filters'] = array_intersect_key( $GLOBALS['__wp_filters'], array_flip( $keep ) );
 
 		foreach ( $GLOBALS['__wp_filters']['set_logged_in_cookie'] as $priority => $callbacks ) {
@@ -346,6 +356,50 @@ class TwoFactorSetupTest extends TestCase {
 
 		$this->assertSame( 400, $again['status'] );
 		$this->assertCount( 1, $GLOBALS['__wp_auth_cookies_sent'] );
+	}
+
+	public function test_two_requests_with_one_setup_form_token_make_one_session(): void {
+		$page  = $this->setup_page();
+		$token = $this->form_token( $page );
+
+		// The second request reads the same record and passes the hash check while the first is mid-claim
+		// (the token was cleared after being judged, so a parallel pair both found it).
+		$inner = null;
+		$GLOBALS['wpdb']->interleave(
+			'store:insert_replay',
+			function () use ( $token, &$inner ) {
+				$inner = $this->post( $token );
+			}
+		);
+
+		$outer = $this->post( $token );
+
+		$this->assertArrayHasKey( 'redirect', $inner, 'the request that claims the token goes on' );
+		$this->assertSame( 400, $outer['status'], 'the other finds it spent' );
+		$this->assertCount( 1, $GLOBALS['__wp_auth_cookies_sent'], 'exactly one setup session' );
+		$this->assertSame( 1, substr_count( $this->log_text(), '"event":"two_factor_setup_session"' ) );
+		$this->assertEmpty( $this->pass_meta(), 'the pass was spent once, by the winner' );
+	}
+
+	public function test_the_setup_form_token_is_spent_in_the_claim_table(): void {
+		$page  = $this->setup_page();
+		$token = $this->form_token( $page );
+
+		$this->post( $token );
+
+		$this->assertCount( 1, array_filter( $GLOBALS['wpdb']->replay, fn( $row ) => \WPVIP\SSO\Store\KIND_2FA_FORM === (int) ( $row['kind'] ?? 0 ) ), 'one form-token claim row' );
+	}
+
+	public function test_an_unavailable_store_refuses_the_setup_post_and_creates_no_session(): void {
+		$page  = $this->setup_page();
+		$token = $this->form_token( $page );
+
+		$GLOBALS['wpdb']->fault = 'false';
+		$out                    = $this->post( $token );
+
+		$this->assertSame( 403, $out['status'], 'the sign-in is refused' );
+		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'] );
+		$this->assertNotEmpty( $this->pass_meta(), 'a refused post does not spend the pass' );
 	}
 
 	public function test_a_wrong_or_missing_form_token_ends_the_sign_in(): void {
@@ -1036,7 +1090,7 @@ class TwoFactorSetupTest extends TestCase {
 	public function test_a_setup_session_cannot_change_email_or_password_through_batch_v1(): void {
 		$this->user( self::USER, [], false );
 		$this->setup_session();
-		$this->real_hooks();
+		$this->real_hooks( [ 'rest_request_before_callbacks' ] );
 
 		$answers = $this->dispatch_batch(
 			[
@@ -1067,7 +1121,7 @@ class TwoFactorSetupTest extends TestCase {
 	public function test_a_setup_session_cannot_change_email_or_password_through_the_method_override_header(): void {
 		$this->user( self::USER, [], false );
 		$this->setup_session();
-		$this->real_hooks();
+		$this->real_hooks( [ 'rest_request_before_callbacks' ] );
 
 		// core's serve_request() tunnels the verb: a POST with X-HTTP-Method-Override (or _method) becomes that verb
 		// on the request object before dispatch.
@@ -1192,7 +1246,7 @@ class TwoFactorSetupTest extends TestCase {
 		$user->caps['custom_thing'] = true;
 		$this->setup_session();
 		$GLOBALS['__wp_core_caps_pipeline'] = true;
-		$this->real_hooks();
+		$this->real_hooks( [ 'map_meta_cap', 'user_has_cap' ] );
 
 		// Site or plugin code maps a custom capability to a primitive the role holds, after ours at priority 0.
 		add_filter( 'map_meta_cap', fn( $caps, $cap ) => 'custom_thing' === $cap ? [ 'edit_posts' ] : $caps, 10, 2 );

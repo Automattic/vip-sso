@@ -29,8 +29,8 @@ const {
  *   documented break-glass (`VIP_SAML_REQUIRE_2FA=false`, here through the env-override
  *   fixture as the Dashboard variable would arrive) restores sign-in.
  * - 12: platform interplay. With VIP's own enforcement on (`e2e_2fa_enforce`) and the option
- *   on, an enrolled and challenged administrator keeps the full menu and no notice. (The
- *   setup-session half, where the platform's notice shows, is in two-factor-unenrolled.)
+ *   on, an enrolled and challenged administrator keeps the full menu and no notice. (A setup
+ *   session shows our own notice and no platform notice: two-factor-unenrolled, spec 9.)
  * - 14: the contract with Two Factor, read from the pinned files by reflection: the methods
  *   the plugin calls (one list, TwoFactor\REQUIRED_API_METHODS), their shape, the constants
  *   and session keys it relies on, and the provider methods the challenge page calls.
