@@ -1843,6 +1843,9 @@ $GLOBALS['__wp_roles'] = [
 	'contributor'   => [ 'edit_posts' => true, 'read' => true ],
 	'subscriber'    => [ 'read' => true ],
 ];
+// The defaults above, kept where no test can overwrite them: the reset hook
+// (tests/shims/reset-between-tests.php) puts them back after every test.
+define( 'VIP_SSO_TEST_DEFAULT_ROLES', $GLOBALS['__wp_roles'] );
 
 if ( ! class_exists( 'WP_Role' ) ) {
 	class WP_Role {

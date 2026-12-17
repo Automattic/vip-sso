@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.16.0 - 2026-12-16
+
+VIP SSO can now be turned on and configured from the VIP Dashboard, through the VIP Platform's generic integration loader. No change to sign-in behavior.
+
+### Added
+
+- `vip-manifest.yaml`, the version 2 handoff manifest, with slug `sso`. The platform derives `VIP_SSO_CONFIG` and `VIP_SSO_LOADED` from the slug, the names VIP SSO already reads and defines, so a copy in a site's repository is detected and the platform never loads a second one. The Dashboard form has a field for every setting except the kill switch, the metadata file path, and the escape hatches `allow_sha1`, `allow_missing_audience`, `allow_unauthenticated_cbc` and `subject_attribute`, which stay in code or environment variables. `npx @automattic/vip-integration validate` passes all nine checks.
+- [Configure VIP SSO from the VIP Dashboard](docs/guides/vip-dashboard.md).
+- `tests/ManifestTest.php`: the form fields and the keys VIP SSO reads stay in step, the slug derives the constants the plugin uses, and typed values (a saved `false`, a list) behave.
+- CI runs the end-to-end suite on WordPress 6.9, the version the plugin requires, as well as on the newest release (`WP_IMAGE` in `tests/e2e/docker-compose.yml`).
+
+### Changed
+
+- `VIP_SAML_ALLOWED_HOSTS` accepts a list when it comes from `VIP_SSO_CONFIG`, which is how the Dashboard's list field delivers it. A constant or environment variable is still a comma-separated string.
+- README, DESIGN, the configuration reference and the security review describe the Dashboard route, including that Dashboard settings take precedence over `VIP_SAML_*` constants, that a `VIP_SSO_CONFIG` in `vip-config.php` replaces the Dashboard's, and where the SP private key is stored when the Dashboard's secret field delivers it.
+- CI runs the e2e suite on WordPress 6.9 and the latest release, pulls the pinned Shibboleth IdP image before the run (CI e2e had stopped there since that instance was added), and passes `composer audit` with the seven documented xmlseclibs 3.x advisories listed by ID in `config.audit.ignore`. Any other advisory still fails the build.
+
+### Deprecated
+
+- `integration.json` and `platform/class-vip-sso-integration.php`, from the earlier Integrations Center design. The generic loader uses neither. They stay, unchanged, until a later release removes them.
+
 ## 0.15.3 - 2026-12-10
 
 Follow-ups from 0.15.2, a **Sites** control for role mapping rows on a network, and the fixes from the 0.15.3 red-team gate, including one Medium that has been in the code since 0.2.0.

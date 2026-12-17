@@ -67,9 +67,15 @@ The VIP layer attaches:
 - `set_logged_in_cookie` @10/@20 (`Security\audit_login`, `Telemetry\track_login`): the login audit line and telemetry event. Not `wp_login`, which upstream's SSO sign-on never fires. Cookie refreshes for the already-signed-in user are skipped.
 - `wp_abilities_api_categories_init` / `wp_abilities_api_init` (`Abilities\*`): core's Abilities API hook names (WP 6.9+).
 
-## Distribution: standalone plugin
+## Distribution: standalone plugin or platform integration
 
-This ships as a standalone WordPress plugin (`composer.json` type `wordpress-plugin`; install as a regular plugin or a client mu-plugin, per `docs/INSTALL.md`). It is not distributed through the Integrations Center. Two artifacts from an earlier IC-bound plan are kept because they still do useful work, and no more than that:
+This ships as a standalone WordPress plugin (`composer.json` type `wordpress-plugin`; install as a regular plugin or a client mu-plugin, per `docs/INSTALL.md`), and since 0.16.0 as a platform integration through the VIP Platform's generic loader (vip-go-mu-plugins `integrations/generic-integration.php`):
+
+- `vip-manifest.yaml` (handoff manifest version 2) is what the platform reads. Slug `sso` derives `VIP_SSO_CONFIG` and `VIP_SSO_LOADED`, the names the plugin already read and defined, so a customer copy is detected and never loaded alongside the bundle (a second copy would fatal on redeclared functions). `folder: vip-sso` matches the release zip and the vip-go-mu-plugins-ext entry. `tests/ManifestTest.php` holds the form fields and `config_key_map()` in step, minus a fixed left-out list (the kill switch, the metadata file path, and the four escape hatches).
+- The loader defines `VIP_SSO_CONFIG` before plugins load, only when it is not already defined (a definition in `vip-config.php` wins entirely), merging a network site's values over the environment's on multisite. It requires the bundle at `plugins_loaded` priority 1; every VIP SSO and upstream callback on `plugins_loaded` is at 10 or later, so they still run.
+- Values arrive typed: real booleans (a saved `false` is a decision and turns off a default-on setting) and a list for `allowed_hosts`.
+
+Two artifacts from the earlier Integrations Center plan are superseded by the manifest and will be removed in a later release; until then they keep doing what they did:
 
 - `integration.json` is the internal config-key reference (key -> constant -> type -> secret flag); `tests/IntegrationContractTest.php` asserts it, `src/`, and `platform/class-vip-sso-integration.php` agree about every constant, so a key cannot drift between the three.
 - `VIP_SSO_CONFIG` (`src/namespace.php`, `config_value()`) lets a host deliver every setting as one PHP array constant, ahead of per-key constants and env vars; empty values fall through. Harmless when unset.

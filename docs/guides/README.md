@@ -60,6 +60,7 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [Force SSO](force-sso.md): Require SSO for every sign-in, and what that closes.
 - [Signing, encryption, and certificate rotation](certificates.md): Service provider certificates, the managed encryption key, signature policy, encrypted assertions, and rotating the identity provider certificate.
 - [Kill switch](kill-switch.md): Turn off SSO from outside WordPress.
+- [Configure VIP SSO from the VIP Dashboard](vip-dashboard.md): Turn VIP SSO on and set it up from the VIP Dashboard, with nothing committed to the repository.
 - [Configuration reference](configuration-reference.md): Every configuration constant, the `VIP_SSO_CONFIG` array, and the order in which settings are applied.
 - [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso install-tables`, `wp vip-sso sp-key`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
 - [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.

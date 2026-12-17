@@ -53,7 +53,18 @@ jobs:
     # Real IdP round trip: Keycloak + live WordPress instances running this
     # plugin. One PHP version (8.2, the floor): the SAML exchange and role
     # mapping do not vary by PHP version the way lint/unit coverage does.
+    # Two WordPress versions: the 6.9 floor the plugin header requires, and
+    # the newest release the suite pins (tests/e2e/docker-compose.yml).
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        wordpress: ['6.9', 'latest']
+        include:
+          - wordpress: '6.9'
+            wp-image: wordpress:6.9-php8.2-apache@sha256:29a3af5db27d8c1716367575280bbf449cd231ced707daf8ce411895c042ed76
+          - wordpress: 'latest'
+            wp-image: ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -101,16 +112,20 @@ jobs:
           path: tests/e2e/.vip-mu-plugins
           key: vip-mu-plugins-${{ hashFiles('tests/e2e/run.sh') }}
 
+      - name: Pull the pinned Shibboleth IdP image (run.sh's one network step)
+        run: bash tests/e2e/shibboleth/pull.sh
+
       - name: Run e2e suite (brings up Keycloak + WordPress itself)
         run: bash tests/e2e/run.sh
         env:
+          WP_IMAGE: ${{ matrix.wp-image }}
           PLAYWRIGHT_SKIP_BROWSER_INSTALL: '1'
 
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: playwright-report
+          name: playwright-report-wp-${{ matrix.wordpress }}
           path: tests/e2e/playwright-report/
           retention-days: 7
 
