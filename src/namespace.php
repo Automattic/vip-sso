@@ -272,6 +272,7 @@ function bootstrap() {
 	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag', 10, 2 );
 	// Opt-in WordPress two-factor after SAML sign-in (VIP_SAML_REQUIRE_2FA).
 	TwoFactor\bootstrap();
+	TwoFactorSetup\bootstrap();
 	// Per-site mode: a forced site refuses a session SAML did not start on
 	// that site. Late, after core's cookie check at 20.
 	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\Security\\record_authenticating_cookie', 10, 2 );

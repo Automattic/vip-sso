@@ -25,7 +25,7 @@
  *
  * Off by default; then nothing here changes a request. Users without an
  * accepted factor are handled per 3.5 of the plan: `none`, `setup` (built in
- * TwoFactorSetup, ticket PA-vip-sso-208) or `refuse`.
+ * TwoFactorSetup) or `refuse`.
  *
  * @package WPVIP\SSO
  */
@@ -849,7 +849,10 @@ function complete( $user, array $record, $provider = null, array $extra = array(
 		add_filter( 'auth_cookie_expiration', $expiration, PHP_INT_MAX );
 	}
 
-	$GLOBALS['vip_sso_2fa_completing'] = $user_id;
+	// Only a passed code is a two-factor login for the `login` audit line; a setup session is not.
+	if ( '' !== $key ) {
+		$GLOBALS['vip_sso_2fa_completing'] = $user_id;
+	}
 
 	try {
 		wp_set_auth_cookie( $user_id, true, is_ssl() );

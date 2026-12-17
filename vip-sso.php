@@ -55,6 +55,7 @@ require_once __DIR__ . '/src/sp-key.php';
 require_once __DIR__ . '/src/sp-signing-key.php';
 require_once __DIR__ . '/src/security.php';
 require_once __DIR__ . '/src/two-factor.php';
+require_once __DIR__ . '/src/two-factor-setup.php';
 require_once __DIR__ . '/src/sign-in-binding.php';
 require_once __DIR__ . '/src/audience-binding.php';
 require_once __DIR__ . '/src/covering-signature.php';
@@ -76,7 +77,9 @@ require_once __DIR__ . '/src/jetpack.php';
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once __DIR__ . '/src/class-cli.php';
+	require_once __DIR__ . '/src/class-two-factor-cli.php';
 	\WP_CLI::add_command( 'vip-sso', __NAMESPACE__ . '\\CLI' );
+	\WP_CLI::add_command( 'vip-sso two-factor', __NAMESPACE__ . '\\Two_Factor_CLI' );
 }
 
 // Creates the replay and NameID claim tables (src/store.php). Not enough on
