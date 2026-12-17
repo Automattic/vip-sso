@@ -34,8 +34,17 @@ function isNotOurs( violation, node ) {
 		&& ( ! rule.html || node.html.includes( rule.html ) ) );
 }
 
+// Query Monitor's admin bar item (VIP mu-plugins, not this plugin). It recolors
+// itself when the request was slow or logged a warning, so its contrast result
+// depends on the runner's load: excluded from the scan, not filtered by rule.
+const EXCLUDE = [ '#wp-admin-bar-query-monitor' ];
+
 async function expectNoViolations( page, label ) {
-	const results = await new AxeBuilder( { page } ).withTags( TAGS ).analyze();
+	let builder = new AxeBuilder( { page } ).withTags( TAGS );
+	for ( const selector of EXCLUDE ) {
+		builder = builder.exclude( selector );
+	}
+	const results = await builder.analyze();
 	const ours = results.violations
 		.map( ( v ) => ( { id: v.id, nodes: v.nodes.filter( ( n ) => ! isNotOurs( v, n ) ).map( ( n ) => n.target.join( ' ' ) ) } ) )
 		.filter( ( v ) => v.nodes.length );
