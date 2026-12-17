@@ -707,7 +707,7 @@ function grant_refusal( $user_id, $by ) {
 		return 'capability';
 	}
 
-	if ( TwoFactor\accepted_providers( get_userdata( $user_id ) ) ) {
+	if ( TwoFactor\challenge_providers( get_userdata( $user_id ) ) ) {
 		return 'has_factor';
 	}
 
@@ -834,7 +834,7 @@ function render_pass_row( $profile_user ) {
 	}
 
 	$site     = (int) get_current_blog_id();
-	$has      = (bool) TwoFactor\accepted_providers( $profile_user );
+	$has      = (bool) TwoFactor\challenge_providers( $profile_user );
 	$active   = pass_active( $id, $site );
 	$pass     = get_pass( $id );
 	$may      = session_is_two_factor( (int) get_current_user_id() );
@@ -854,6 +854,10 @@ function render_pass_row( $profile_user ) {
 		);
 	} else {
 		$status = __( 'No setup pass. This user cannot sign in with SSO until two-factor authentication is set up or a pass allows it.', 'vip-sso' );
+
+		if ( TwoFactor\accepted_providers( $profile_user ) ) {
+			$status .= ' ' . __( 'The second factor on this account was enrolled without a code on another site, and this site does not count it.', 'vip-sso' );
+		}
 	}
 
 	echo '<h2>' . esc_html__( 'SSO two-factor setup', 'vip-sso' ) . '</h2>';

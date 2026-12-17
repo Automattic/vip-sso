@@ -993,6 +993,49 @@ class TwoFactorSetupTest extends TestCase {
 		$this->assertEmpty( $this->pass_meta() );
 	}
 
+	/** R2-04: a user whose factors are all stamped counts as unenrolled on a refuse site. */
+	private function all_stamped_user(): void {
+		$this->user( self::USER, [ self::TOTP ] );
+		add_user_meta( self::USER, '_vip_sso_2fa_unverified', self::TOTP );
+	}
+
+	public function test_r2_04_a_grant_to_a_user_whose_factors_are_all_stamped_succeeds(): void {
+		$this->turn_on();
+		$this->all_stamped_user();
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$this->assertNull( \WPVIP\SSO\TwoFactorSetup\grant_refusal( self::USER, self::ADMIN ) );
+		$this->assertNotFalse( grant_pass( self::USER, 1, 72, self::ADMIN ) );
+		$this->assertNotEmpty( $this->pass_meta() );
+	}
+
+	public function test_r2_04_the_row_offers_a_pass_to_a_user_whose_factors_are_all_stamped(): void {
+		$this->turn_on();
+		$this->all_stamped_user();
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		ob_start();
+		\WPVIP\SSO\TwoFactorSetup\render_pass_row( get_userdata( self::USER ) );
+		$html = (string) ob_get_clean();
+
+		$this->assertStringNotContainsString( 'so no pass is needed', $html );
+		$this->assertStringContainsString( 'enrolled without a code on another site', $html );
+		$this->assertStringContainsString( 'vip-sso-2fa-setup-form', $html, 'the grant button is offered' );
+	}
+
+	public function test_r2_04_cli_unenrolled_lists_a_user_whose_factors_are_all_stamped(): void {
+		$this->turn_on();
+		$this->all_stamped_user();
+		$this->user( 12, [ self::TOTP ] );
+
+		$result = $this->cli( fn( $c ) => $c->unenrolled( [], [ 'format' => 'ids' ] ) );
+
+		$this->assertNull( $result['error'] );
+		$this->assertSame( [ 'line', (string) self::USER ], $result['out'][0] );
+	}
+
 	public function test_a_grant_by_a_person_is_refused_while_the_site_is_in_enroll_mode(): void {
 		$this->turn_on( [ 'two_factor_unenrolled' => 'enroll' ] );
 		$this->user( self::USER, [] );

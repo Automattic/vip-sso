@@ -86,7 +86,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 
 		await loginViaKeycloak( page, BASE, USERNAME );
 
-		await expect( page.locator( '#wpadminbar' ), 'signed in' ).toBeVisible();
+		await expect( page.locator( '#wp-admin-bar-my-account' ), 'signed in' ).toBeVisible();
 		expect( page.url(), 'never saw the challenge' ).not.toContain( `action=${ CHALLENGE_ACTION }` );
 
 		const lines = await auditSince( WEB, before );
@@ -124,7 +124,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		await page.waitForURL( /\/wp-admin\/edit\.php\?post_type=page/, { timeout: 15000 } );
 
 		expect( page.url(), 'the user lands where the sign-in was headed' ).toBe( DEEP_LINK );
-		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+		await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 		expect( challengeRecord( CLI, userId ).exists, 'the record is deleted on use' ).toBe( false );
 		expect( ( await context.cookies( BASE ) ).some( ( c ) => 'vip_sso_2fa_1' === c.name ), 'the challenge cookie is cleared' ).toBe( false );
 
@@ -183,7 +183,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 
 		await submitCode( page, totp( secret ) );
 		await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
-		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+		await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 
 		const lines = await auditSince( WEB, before );
 		const failed = lines.filter( ( e ) => 'two_factor_failed' === e.event && e.user_id === userId );
@@ -201,7 +201,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		await expect( page.locator( 'input[name="two-factor-backup-code"]' ) ).toBeVisible();
 		await submitCode( page, backupCodes[ 0 ] );
 		await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
-		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+		await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 		expect( ( await sessionKeys( CLI, userId ) ).flat() ).toContain( 'vip_saml_2fa' );
 
 		// Cancel: a second sign-in in a fresh context, abandoned.
@@ -335,7 +335,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		await signInToChallenge( page, BASE, USERNAME );
 		await submitCode( page, totp( secret ) );
 		await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
-		await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+		await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 	} );
 
 	test( '6. a second SAML sign-in in another browser voids the first challenge: the latest wins', async ( { browser } ) => {
@@ -368,7 +368,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 			clearTotpHistory( CLI, userId );
 			await submitCode( pageB, totp( secret ) );
 			await pageB.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
-			await expect( pageB.locator( '#wpadminbar' ) ).toBeVisible();
+			await expect( pageB.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 		} finally {
 			await first.close();
 			await second.close();

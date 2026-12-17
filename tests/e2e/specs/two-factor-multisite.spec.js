@@ -98,7 +98,7 @@ test.describe( '13a. network mode: the challenge runs on the subsite', () => {
 		clearTotpHistory( CLI, id );
 		await submitCode( page, totp( secret ) );
 		await page.waitForURL( new RegExp( `^${ SUB.replace( /\./g, '\\.' ) }/wp-admin/` ), { timeout: 20000 } );
-		await expect( page.locator( '#wpadminbar' ), 'signed in on the subsite' ).toBeVisible();
+		await expect( page.locator( '#wp-admin-bar-my-account' ), 'signed in on the subsite' ).toBeVisible();
 
 		expect( challengeRecord( CLI, id ).exists ).toBe( false );
 		const keys = sessionKeys( CLI, id ).flat();
@@ -150,7 +150,7 @@ test.describe( '13a. network mode: the challenge runs on the subsite', () => {
 
 		// The front end is anonymous too: no admin bar.
 		await page.goto( `${ SUB }/` );
-		await expect( page.locator( '#wpadminbar' ), 'no admin bar before the code' ).toHaveCount( 0 );
+		await expect( page.locator( '#wp-admin-bar-my-account' ), 'not signed in before the code' ).toHaveCount( 0 );
 		expect( sessionKeys( CLI, id ).length, 'the user gained no session before the code' ).toBe( sessionsBefore );
 	} );
 
@@ -359,7 +359,7 @@ test.describe( '13b. per-site mode: the option on one site refuses a sibling\'s 
 			await page.goto( `${ FORCED }/wp-login.php?action=${ CHALLENGE_ACTION }` );
 			await submitCode( page, totp( secret ) );
 			await page.waitForURL( /\/forced\/wp-admin\//, { timeout: 20000 } );
-			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 			expect( await hasLoggedInCookie( context, FORCED ) ).toBe( true );
 			expect( challengeRecord( CLI, id ).exists ).toBe( false );
 		} finally {

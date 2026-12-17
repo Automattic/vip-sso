@@ -131,7 +131,7 @@ test( '11. Two Factor off with the option on: SSO fails closed with a refusal, t
 	try {
 		const recoveredPage = await recovered.newPage();
 		await loginViaKeycloak( recoveredPage, BASE, USERNAME );
-		await expect( recoveredPage.locator( '#wpadminbar' ), 'SSO works again with the requirement off' ).toBeVisible();
+		await expect( recoveredPage.locator( '#wp-admin-bar-my-account' ), 'SSO works again with the requirement off' ).toBeVisible();
 	} finally {
 		await recovered.close();
 	}
