@@ -238,7 +238,7 @@ function restrict_setup_allcaps( $allcaps, $caps = array(), $args = array(), $us
 		return $allcaps;
 	}
 
-	if ( (int) $user->ID !== (int) get_current_user_id() || ! TwoFactor\is_setup_session() ) {
+	if ( get_current_user_id() !== (int) $user->ID || ! TwoFactor\is_setup_session() ) {
 		return $allcaps;
 	}
 
