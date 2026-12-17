@@ -66,9 +66,11 @@ test.describe( 'Multi-IdP: a response signed by another key under A\'s issuer is
 		const ctx = await browser.newContext();
 		try {
 			const page = await ctx.newPage();
-			// The start goes to A's Keycloak URL; the browser is sent to the spoof IdP instead, query intact.
-			await page.route( ( url ) => url.href.startsWith( `${ KC }/realms/${ REALM_A }/protocol/saml` ), ( route ) => {
-				const query = new URL( route.request().url() ).search;
+			// Playwright routes only the first request of a redirect chain, so intercept the site's own start,
+			// read its redirect to A's Keycloak, and send the browser to the spoof IdP instead, query intact.
+			await page.route( ( url ) => url.href.startsWith( `${ BASE }/sso/login/` ), async ( route ) => {
+				const res = await route.fetch( { maxRedirects: 0 } );
+				const query = new URL( res.headers().location ).search;
 				return route.fulfill( { status: 302, headers: { location: `${ SPOOF_SSO }${ query }` } } );
 			} );
 
@@ -110,8 +112,11 @@ test.describe( 'Multi-IdP: a response signed by another key under A\'s issuer is
 		const ctx = await browser.newContext();
 		try {
 			const page = await ctx.newPage();
-			await page.route( ( url ) => url.href.startsWith( `${ KC }/realms/${ REALM_A }/protocol/saml` ), ( route ) => {
-				const query = new URL( route.request().url() ).search;
+			// Playwright routes only the first request of a redirect chain, so intercept the site's own start,
+			// read its redirect to A's Keycloak, and send the browser to the spoof IdP instead, query intact.
+			await page.route( ( url ) => url.href.startsWith( `${ BASE }/sso/login/` ), async ( route ) => {
+				const res = await route.fetch( { maxRedirects: 0 } );
+				const query = new URL( res.headers().location ).search;
 				return route.fulfill( { status: 302, headers: { location: `${ SPOOF_SSO }${ query }` } } );
 			} );
 			const acs = page.waitForResponse( ( r ) => r.url().startsWith( `${ BASE }/sso/verify` ) && 'POST' === r.request().method(), { timeout: 40000 } );
