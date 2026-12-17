@@ -21,7 +21,7 @@ ARG BASE
 FROM ${BASE}
 
 COPY generated/idp-signing.key generated/idp-signing.crt generated/idp-encryption.key generated/idp-encryption.crt /opt/shibboleth-idp/credentials/
-COPY generated/idp-metadata.xml generated/sp-metadata.xml /opt/shibboleth-idp/metadata/
+COPY generated/idp-metadata.xml generated/sp-metadata.xml generated/sp-metadata-multiidp.xml /opt/shibboleth-idp/metadata/
 COPY generated/htpasswd.txt /opt/shibboleth-idp/credentials/htpasswd.txt
 COPY attribute-resolver.xml attribute-filter.xml metadata-providers.xml /opt/shibboleth-idp/conf/
 COPY idp-properties.append /tmp/idp-properties.append

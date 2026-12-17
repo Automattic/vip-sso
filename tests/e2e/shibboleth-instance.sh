@@ -126,6 +126,17 @@ start_shibboleth_idp() {
 	grep -q 'use="encryption"' "$SHIB_GEN/sp-metadata.xml" \
 		|| { echo "the SP metadata carries no encryption key (managed SP keypair)" >&2; return 1; }
 
+	# The multi-IdP instance (8107) is a second service provider of this IdP: the
+	# Shibboleth IdP is an additional IdP there (multi-idp-shibboleth.spec.js).
+	# shibboleth/run-alone.sh starts no 8107: a bare descriptor stands in so the image still builds.
+	if curl -sf "http://localhost:8107/sso/metadata/" > "$SHIB_GEN/sp-metadata-multiidp.xml" 2>/dev/null; then
+		grep -q 'use="encryption"' "$SHIB_GEN/sp-metadata-multiidp.xml" \
+			|| { echo "wordpress-multiidp's SP metadata carries no encryption key" >&2; return 1; }
+	else
+		echo "(no wordpress-multiidp on 8107: the second service provider is a placeholder)"
+		printf '%s\n' '<?xml version="1.0"?><EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="http://localhost:8107/"><SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"/></EntityDescriptor>' > "$SHIB_GEN/sp-metadata-multiidp.xml"
+	fi
+
 	echo "--- building and starting the Shibboleth IdP ---"
 	docker compose build shib-idp
 	docker compose up -d shib-idp
