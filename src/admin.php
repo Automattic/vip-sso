@@ -691,6 +691,7 @@ function register_settings() {
 
 	add_settings_field( 'vip_sso_login_link', __( 'Login screen', 'vip-sso' ), __NAMESPACE__ . '\\field_login_link', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_vip_support', __( 'VIP Support access', 'vip-sso' ), __NAMESPACE__ . '\\field_vip_support', $page, 'vip_sso_settings' );
+	add_settings_field( 'vip_sso_two_factor', __( 'Two-factor after SSO', 'vip-sso' ), __NAMESPACE__ . '\\field_two_factor', $page, 'vip_sso_settings' );
 	add_settings_field( 'vip_sso_idp_slo_url', __( 'Identity provider single logout URL', 'vip-sso' ), __NAMESPACE__ . '\\field_idp_slo_url', $page, 'vip_sso_settings', array( 'label_for' => 'vip-sso-idp-slo-url' ) );
 	add_settings_field( 'vip_sso_status', __( 'Environment overrides', 'vip-sso' ), __NAMESPACE__ . '\\field_env_status', $page, 'vip_sso_settings' );
 }
@@ -1555,6 +1556,165 @@ function field_vip_support() {
 }
 
 /**
+ * Whether WordPress two-factor is available on this site, for the settings
+ * screen. TwoFactor\available() (PA-vip-sso-207) is the answer; until that
+ * file is assembled this falls back to the plugin's class being loaded.
+ * PA-vip-sso-209 STUB: assembly drops the fallback branch.
+ *
+ * @return bool
+ */
+function two_factor_available_for_screen() {
+	$answer = 'WPVIP\\SSO\\TwoFactor\\available';
+
+	return function_exists( $answer ) ? (bool) $answer() : class_exists( 'Two_Factor_Core', false );
+}
+
+/**
+ * The recognized value a two-factor choice setting is set to (VIP_SAML_2FA_SCOPE
+ * or VIP_SAML_2FA_UNENROLLED), or null when it is not set or not one of the
+ * allowed values. An unrecognized value decides nothing, so it neither locks
+ * the field nor is shown.
+ *
+ * @param string   $env_name Setting name.
+ * @param string[] $allowed  Allowed values.
+ * @return string|null
+ */
+function two_factor_choice( $env_name, array $allowed ) {
+	$raw = env( $env_name );
+
+	if ( ! is_scalar( $raw ) ) {
+		return null;
+	}
+
+	$value = strtolower( trim( (string) $raw ) );
+
+	return in_array( $value, $allowed, true ) ? $value : null;
+}
+
+/**
+ * Whether a two-factor choice setting is set to a non-empty value that is not
+ * one of the allowed values (and so is ignored).
+ *
+ * @param string   $env_name Setting name.
+ * @param string[] $allowed  Allowed values.
+ * @return bool
+ */
+function two_factor_choice_ignored( $env_name, array $allowed ) {
+	return null !== env( $env_name ) && null === two_factor_choice( $env_name, $allowed );
+}
+
+/**
+ * Print a group of radio buttons in a fieldset, described and locked like
+ * the other fields.
+ *
+ * @param string   $id      Fieldset id; descriptions use "{$id}-description", "{$id}-locked", "{$id}-ignored".
+ * @param string   $key     Settings array key (and radio group name).
+ * @param string   $legend  Visible legend.
+ * @param string   $help    One sentence under the group.
+ * @param array    $choices Value => label.
+ * @param string   $current Selected value.
+ * @param bool     $locked  Whether the environment pins it.
+ * @param string   $env_name Setting name, for the lock and ignored notes.
+ * @param string   $ignored Sentence for the ignored-value warning; '' for none.
+ */
+function two_factor_radios( $id, $key, $legend, $help, array $choices, $current, $locked, $env_name, $ignored ) {
+	?>
+	<fieldset id="<?php echo esc_attr( $id ); ?>"<?php echo describedby( $id, $locked, '' !== $ignored ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<legend><strong><?php echo esc_html( $legend ); ?></strong></legend>
+		<?php foreach ( $choices as $value => $label ) : ?>
+			<label>
+				<input type="radio" name="<?php echo esc_attr( OPTION_NAME . '[' . $key . ']' ); ?>" value="<?php echo esc_attr( $value ); ?>" <?php checked( $current, $value ); ?> <?php disabled( $locked ); ?>>
+				<?php echo esc_html( $label ); ?>
+			</label><br>
+		<?php endforeach; ?>
+	</fieldset>
+	<p class="description" id="<?php echo esc_attr( $id ); ?>-description"><?php echo esc_html( $help ); ?></p>
+	<?php
+	if ( $locked ) {
+		locked_note( $env_name, $id . '-locked' );
+	}
+
+	if ( '' !== $ignored ) {
+		printf(
+			'<p class="description" id="%s-ignored"><strong>%s</strong> %s</p>',
+			esc_attr( $id ),
+			esc_html__( 'Warning:', 'vip-sso' ),
+			esc_html( sprintf( /* translators: 1: setting name, 2: a sentence saying what applies instead */ __( '%1$s is not a recognized value and is ignored. %2$s', 'vip-sso' ), $env_name, $ignored ) )
+		);
+	}
+}
+
+/**
+ * Field: opt-in WordPress two-factor after SSO sign-in (src/two-factor.php).
+ * One checkbox, who must have a factor, and what happens to users without one.
+ */
+function field_two_factor() {
+	$scopes    = array( 'all', 'admins' );
+	$modes     = array( 'refuse', 'enroll' );
+	$ignored   = flag_value_ignored( 'VIP_SAML_REQUIRE_2FA' );
+	$locked    = is_field_locked( 'require_2fa' );
+	$value     = $locked ? env_bool( 'VIP_SAML_REQUIRE_2FA' ) : (bool) setting( 'require_2fa', false );
+	$available = two_factor_available_for_screen();
+
+	$scope_locked = is_field_locked( 'two_factor_scope' );
+	$scope        = $scope_locked ? two_factor_choice( 'VIP_SAML_2FA_SCOPE', $scopes ) : setting( 'two_factor_scope', 'all' );
+	$mode_locked  = is_field_locked( 'two_factor_unenrolled' );
+	$mode         = $mode_locked ? two_factor_choice( 'VIP_SAML_2FA_UNENROLLED', $modes ) : setting( 'two_factor_unenrolled', 'refuse' );
+	?>
+	<label>
+		<input type="checkbox" id="vip-sso-require-2fa" name="<?php echo esc_attr( OPTION_NAME ); ?>[require_2fa]" value="1" <?php checked( $value ); ?> <?php disabled( $locked ); ?><?php echo describedby( 'vip-sso-require-2fa', $locked, $ignored, 'status' ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in describedby(). ?>>
+		<?php esc_html_e( 'Require WordPress two-factor authentication after SSO sign-in', 'vip-sso' ); ?>
+	</label>
+	<p class="description" id="vip-sso-require-2fa-description"><?php esc_html_e( 'After a user signs in with SSO, WordPress asks for a second factor from the Two Factor plugin (an authenticator app or backup codes) before it starts the session. Your identity provider\'s own multi-factor sign-in stays the first control; this adds a second one that a stolen identity provider account alone cannot pass. Turning it on ends every current SSO session, and those users sign in again. Read "Two-factor after SSO" in docs/guides/two-factor.md before enabling.', 'vip-sso' ); ?></p>
+	<p class="description" id="vip-sso-require-2fa-status">
+		<strong><?php echo $available ? esc_html__( 'Status:', 'vip-sso' ) : esc_html__( 'Error:', 'vip-sso' ); ?></strong>
+		<?php
+		echo $available
+			? esc_html__( 'Two Factor is available on this site.', 'vip-sso' )
+			: esc_html__( 'Two Factor is not available on this site. While this is on, SSO sign-ins are refused. Enable Two Factor, or turn this off.', 'vip-sso' );
+		?>
+	</p>
+	<?php
+	if ( $locked ) {
+		locked_note( 'VIP_SAML_REQUIRE_2FA', 'vip-sso-require-2fa-locked' );
+	}
+
+	if ( $ignored ) {
+		ignored_flag_note( 'VIP_SAML_REQUIRE_2FA', __( 'The checkbox above applies.', 'vip-sso' ), 'vip-sso-require-2fa-ignored' );
+	}
+
+	two_factor_radios(
+		'vip-sso-2fa-scope',
+		'two_factor_scope',
+		__( 'Who must have two-factor', 'vip-sso' ),
+		__( 'Users who already have a second factor are always asked for it. This chooses who must have one to sign in.', 'vip-sso' ),
+		array(
+			'all'    => __( 'Everyone who signs in with SSO', 'vip-sso' ),
+			'admins' => __( 'Users with administrator capabilities', 'vip-sso' ),
+		),
+		in_array( $scope, $scopes, true ) ? $scope : 'all',
+		$scope_locked,
+		'VIP_SAML_2FA_SCOPE',
+		two_factor_choice_ignored( 'VIP_SAML_2FA_SCOPE', $scopes ) ? __( 'Everyone who signs in with SSO applies.', 'vip-sso' ) : ''
+	);
+
+	two_factor_radios(
+		'vip-sso-2fa-unenrolled',
+		'two_factor_unenrolled',
+		__( 'Users without two-factor', 'vip-sso' ),
+		__( 'Letting them set up their own factor trusts whoever holds the identity provider account at that moment. Refusing, then allowing setup per user from the user\'s edit screen, does not.', 'vip-sso' ),
+		array(
+			'refuse' => __( 'Refuse sign-in until an administrator allows setup (recommended)', 'vip-sso' ),
+			'enroll' => __( 'Let them sign in to set it up', 'vip-sso' ),
+		),
+		in_array( $mode, $modes, true ) ? $mode : 'refuse',
+		$mode_locked,
+		'VIP_SAML_2FA_UNENROLLED',
+		two_factor_choice_ignored( 'VIP_SAML_2FA_UNENROLLED', $modes ) ? __( 'Refuse sign-in applies.', 'vip-sso' ) : ''
+	);
+}
+
+/**
  * Field: the IdP's single logout URL (HTTP-Redirect binding). With this
  * set, logging out of WordPress also ends the IdP session (SP-initiated),
  * and the IdP can end the WordPress session from its own console
@@ -1666,6 +1826,14 @@ function is_field_locked( $field ) {
 			// Only a recognized value locks it: an empty or unrecognized one
 			// decides nothing at sign-in, so the checkbox is live and is stored.
 			return null !== env_flag( 'VIP_SAML_ADD_USERS_TO_SITE', false );
+		case 'require_2fa':
+			// Only a recognized value decides, either way (it is the
+			// break-glass off switch too), so only it locks the checkbox.
+			return null !== env_flag( 'VIP_SAML_REQUIRE_2FA', false );
+		case 'two_factor_scope':
+			return null !== two_factor_choice( 'VIP_SAML_2FA_SCOPE', array( 'all', 'admins' ) );
+		case 'two_factor_unenrolled':
+			return null !== two_factor_choice( 'VIP_SAML_2FA_UNENROLLED', array( 'refuse', 'enroll' ) );
 		case 'idp_slo_url':
 			return null !== env( 'VIP_SAML_IDP_SLO_URL' );
 		case 'role_map':
@@ -1693,16 +1861,20 @@ function sanitize_settings( $input ) {
 	$role_attribute = sanitize_text_field( $input['role_attribute'] ?? 'groups' );
 
 	$clean = array(
-		'role_attribute'    => $role_attribute ? $role_attribute : 'groups',
-		'default_role'      => in_array( $input['default_role'] ?? '', $roles, true ) ? $input['default_role'] : '',
-		'attr_email'        => sanitize_text_field( $input['attr_email'] ?? '' ),
-		'attr_first_name'   => sanitize_text_field( $input['attr_first_name'] ?? '' ),
-		'attr_last_name'    => sanitize_text_field( $input['attr_last_name'] ?? '' ),
-		'hide_login_link'   => ! empty( $input['hide_login_link'] ),
-		'allow_vip_support' => ! empty( $input['allow_vip_support'] ),
-		'add_users_to_site' => ! empty( $input['add_users_to_site'] ),
-		'idp_slo_url'       => esc_url_raw( $input['idp_slo_url'] ?? '' ),
-		'role_map'          => array(),
+		'role_attribute'        => $role_attribute ? $role_attribute : 'groups',
+		'default_role'          => in_array( $input['default_role'] ?? '', $roles, true ) ? $input['default_role'] : '',
+		'attr_email'            => sanitize_text_field( $input['attr_email'] ?? '' ),
+		'attr_first_name'       => sanitize_text_field( $input['attr_first_name'] ?? '' ),
+		'attr_last_name'        => sanitize_text_field( $input['attr_last_name'] ?? '' ),
+		'hide_login_link'       => ! empty( $input['hide_login_link'] ),
+		'allow_vip_support'     => ! empty( $input['allow_vip_support'] ),
+		'add_users_to_site'     => ! empty( $input['add_users_to_site'] ),
+		'idp_slo_url'           => esc_url_raw( $input['idp_slo_url'] ?? '' ),
+		'require_2fa'           => ! empty( $input['require_2fa'] ),
+		// Anything but a known choice falls to the stricter one.
+		'two_factor_scope'      => ( $input['two_factor_scope'] ?? '' ) === 'admins' ? 'admins' : 'all',
+		'two_factor_unenrolled' => ( $input['two_factor_unenrolled'] ?? '' ) === 'enroll' ? 'enroll' : 'refuse',
+		'role_map'              => array(),
 	);
 
 	// The site's own /sso/sls is not an IdP endpoint: refuse it and keep the
@@ -1740,6 +1912,16 @@ function sanitize_settings( $input ) {
 		} else {
 			$clean[ $field ] = $stored;
 		}
+	}
+
+	// Saved on while Two Factor is missing: stored (a constant could say the
+	// same), but say that SSO sign-ins are refused until it is back. Not for a
+	// locked field: the environment decides, and preflight reports it.
+	if ( ! empty( $clean['require_2fa'] ) && ! is_field_locked( 'require_2fa' ) && ! two_factor_available_for_screen() ) {
+		report_setting_error(
+			'vip_sso_two_factor_unavailable',
+			__( 'Two-factor after SSO was saved, but Two Factor is not available on this site, so SSO sign-ins are refused until it is available or this setting is turned off.', 'vip-sso' )
+		);
 	}
 
 	$groups    = array_map( 'sanitize_text_field', (array) ( $input['role_map_groups'] ?? array() ) );
