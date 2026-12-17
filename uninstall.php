@@ -109,7 +109,7 @@ const UNINSTALL_MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
  * here on their own; tests/UninstallTest.php fails when the names differ.
  * User meta is one table for a whole network, so one call covers every site.
  */
-const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass' );
+const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_unverified' );
 
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;

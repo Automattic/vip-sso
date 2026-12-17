@@ -350,7 +350,7 @@ class UninstallTest extends TestCase {
 	 */
 	public function test_uninstall_deletes_the_two_factor_user_meta_for_every_user_and_only_that(): void {
 		$GLOBALS['__wp_user_meta'] = [
-			3 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 1 ], 'nickname' => 'three' ],
+			3 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 1 ], '_vip_sso_2fa_unverified' => 'Two_Factor_Totp', 'nickname' => 'three' ],
 			4 => [ '_vip_sso_2fa_setup_pass' => [ 'site' => 2 ], '_two_factor_totp_key' => 'KEPT' ],
 			5 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ] ],
 		];
@@ -366,7 +366,7 @@ class UninstallTest extends TestCase {
 				5 => [],
 			],
 			$GLOBALS['__wp_user_meta'],
-			'both keys gone everywhere; Two Factor\'s own meta and other keys stay'
+			'all three keys gone everywhere; Two Factor\'s own meta and other keys stay'
 		);
 	}
 
@@ -379,21 +379,21 @@ class UninstallTest extends TestCase {
 	public function test_a_network_uninstall_deletes_the_two_factor_user_meta_once(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_sites']        = [ 1, 2, 3 ];
-		$GLOBALS['__wp_user_meta']    = [ 7 => [ '_vip_sso_2fa_challenge' => [ 'site' => 3 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 2 ] ] ];
+		$GLOBALS['__wp_user_meta']    = [ 7 => [ '_vip_sso_2fa_challenge' => [ 'site' => 3 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 2 ], '_vip_sso_2fa_unverified' => 'Two_Factor_Totp' ] ];
 
 		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
 
 		require dirname( __DIR__ ) . '/uninstall.php';
 
 		$this->assertSame( [ 7 => [] ], $GLOBALS['__wp_user_meta'] );
-		$this->assertSame( 2, count( array_keys( $GLOBALS['__wp_write_calls'], 'delete_metadata', true ) ), 'one delete_metadata() per key, not per site' );
+		$this->assertSame( 3, count( array_keys( $GLOBALS['__wp_write_calls'], 'delete_metadata', true ) ), 'one delete_metadata() per key, not per site' );
 	}
 
 	/** The key names in uninstall.php are the ones the two-factor files write (names fixed by the 0.17.0 plan, section 4). */
 	public function test_the_two_factor_meta_key_names_in_uninstall_are_pinned(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
 
-		$this->assertStringContainsString( "const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass' );", $source );
+		$this->assertStringContainsString( "const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_unverified' );", $source );
 		$this->assertStringContainsString( "delete_metadata( 'user', 0, \$key, '', true );", $source );
 
 		foreach ( [ '/src/two-factor.php' => '_vip_sso_2fa_challenge', '/src/two-factor-setup.php' => '_vip_sso_2fa_setup_pass' ] as $file => $key ) {

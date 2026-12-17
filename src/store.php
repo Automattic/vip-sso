@@ -12,6 +12,10 @@
  *    The same table holds the per-account binding lock (KIND_BINDING_LOCK):
  *    one row per account, taken by the same `INSERT IGNORE`, expiring after
  *    BINDING_LOCK_TTL seconds and removed by an exact-key delete.
+ *    The two-factor challenge also claims here (0.17.0 red team RT-P-03):
+ *    KIND_2FA_FORM spends a challenge form token once, KIND_2FA_ATTEMPT
+ *    takes one of a challenge's few code attempts, both until the
+ *    challenge's own expiry.
  *  - `vip_sso_name_id`: a permanent unique claim of (IdP scope, NameID hash)
  *    by one user ID, taken before the usermeta write so one NameID cannot
  *    bind two accounts (V1-10).
@@ -58,6 +62,8 @@ const KIND_LOGOUT_REQUEST  = 2;
 const KIND_LOGOUT_RESPONSE = 3;
 const KIND_SIGN_IN_ANSWER  = 4;
 const KIND_BINDING_LOCK    = 5;
+const KIND_2FA_FORM        = 6;
+const KIND_2FA_ATTEMPT     = 7;
 const KIND_SELF_TEST       = 255;
 const CLAIMED              = 'claimed';
 const ALREADY_OWNED        = 'owned';
@@ -173,7 +179,7 @@ function valid_key( string $key ): bool {
  * @return bool
  */
 function valid_kind( int $kind ): bool {
-	return in_array( $kind, array( KIND_ASSERTION, KIND_LOGOUT_REQUEST, KIND_LOGOUT_RESPONSE, KIND_SIGN_IN_ANSWER, KIND_BINDING_LOCK, KIND_SELF_TEST ), true );
+	return in_array( $kind, array( KIND_ASSERTION, KIND_LOGOUT_REQUEST, KIND_LOGOUT_RESPONSE, KIND_SIGN_IN_ANSWER, KIND_BINDING_LOCK, KIND_2FA_FORM, KIND_2FA_ATTEMPT, KIND_SELF_TEST ), true );
 }
 
 /**

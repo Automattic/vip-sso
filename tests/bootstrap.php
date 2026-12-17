@@ -740,6 +740,9 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 			}
 			return true;
 		}
+		// Core's pre-write filter (update_metadata()), run before the same-value check: the 0.17.0 enrollment
+		// provenance reads the old value here. A non-null answer would short-circuit in core; none does here.
+		apply_filters( 'update_user_metadata', null, $user_id, $key, wp_unslash( $value ), $prev_value );
 		// The raw arguments, for a test that checks what a caller passed.
 		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
 		$existed = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
@@ -1143,6 +1146,7 @@ if ( ! function_exists( 'add_user_meta' ) ) {
 			$fire();
 		}
 		vip_sso_test_point( 'meta:add:' . $key );
+		apply_filters( 'add_user_metadata', null, $user_id, $key, $value, $unique ); // Core's pre-write filter.
 		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 		if ( $unique && $exists ) {
 			return false;
