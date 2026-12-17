@@ -16,7 +16,10 @@
 
 use PHPUnit\Framework\TestCase;
 
+use function WPVIP\SSO\Security\record_authenticating_cookie;
+use function WPVIP\SSO\TwoFactor\is_setup_session;
 use function WPVIP\SSO\TwoFactor\outcome_for;
+use function WPVIP\SSO\TwoFactor\session_refusal;
 use function WPVIP\SSO\TwoFactor\serve_challenge;
 use function WPVIP\SSO\TwoFactor\should_refuse_session;
 use function WPVIP\SSO\TwoFactorSetup\consume_pass;
@@ -30,6 +33,7 @@ use function WPVIP\SSO\TwoFactorSetup\pass_hours;
 use function WPVIP\SSO\TwoFactorSetup\refuse_pending_email_confirmation;
 use function WPVIP\SSO\TwoFactorSetup\refuse_profile_email_change;
 use function WPVIP\SSO\TwoFactorSetup\refuse_rest_user_change;
+use function WPVIP\SSO\TwoFactorSetup\restrict_setup_allcaps;
 use function WPVIP\SSO\TwoFactorSetup\restrict_setup_caps;
 use function WPVIP\SSO\TwoFactorSetup\revoke_pass;
 use function WPVIP\SSO\TwoFactorSetup\run_pass_operation;
@@ -214,6 +218,9 @@ class TwoFactorSetupTest extends TestCase {
 		$GLOBALS['__wp_current_user_id']                = $user_id;
 		$GLOBALS['__wp_session_token']                  = 'tok-' . $user_id;
 		$GLOBALS['__wp_sessions'][ $user_id ]['tok-' . $user_id] = array_merge( [ 'login' => time() ], $session );
+
+		// The cookie core validated for this request (what the setup limits and the gate read).
+		$GLOBALS['vip_sso_cookie_tokens'][ $user_id ] = [ 'tok-' . $user_id => true ];
 	}
 
 	private function setup_session( int $user_id = self::USER, int $until = 0 ): void {
@@ -510,8 +517,12 @@ class TwoFactorSetupTest extends TestCase {
 		$this->assertArrayHasKey( 'vip_sso_2fa_setup_restricted', $email->added );
 
 		$same = $this->errors();
-		guard_profile( $same, true, (object) [ 'ID' => self::USER, 'user_pass' => '', 'user_email' => 'U10@example.test' ] );
-		$this->assertSame( [], $same->added, 'an unchanged address (case aside) and no new password pass' );
+		guard_profile( $same, true, (object) [ 'ID' => self::USER, 'user_pass' => '', 'user_email' => 'u10@example.test' ] );
+		$this->assertSame( [], $same->added, 'an unchanged address and no new password pass' );
+
+		$case = $this->errors();
+		guard_profile( $case, true, (object) [ 'ID' => self::USER, 'user_email' => 'U10@example.test' ] );
+		$this->assertArrayHasKey( 'vip_sso_2fa_setup_restricted', $case->added, 'a case-only difference is a change, as on profile.php (Q11)' );
 
 		$this->assertStringContainsString( '"event":"two_factor_setup_restricted"', $this->log_text() );
 		$this->assertStringNotContainsString( 'new-secret', $this->log_text() );
@@ -557,6 +568,9 @@ class TwoFactorSetupTest extends TestCase {
 			public function get_route() {
 				return $this->route;
 			}
+			public function set_method( $method ) {
+				$this->method = $method;
+			}
 			public function get_param( $key ) {
 				return $this->params[ $key ] ?? null;
 			}
@@ -595,7 +609,7 @@ class TwoFactorSetupTest extends TestCase {
 
 		$cases = [
 			'a name change'         => [ 'POST', '/wp/v2/users/me', [ 'name' => 'New Name' ] ],
-			'the same email'        => [ 'POST', '/wp/v2/users/me', [ 'email' => 'U10@example.test' ] ],
+			'the same email'        => [ 'POST', '/wp/v2/users/me', [ 'email' => 'u10@example.test' ] ],
 			'an empty password'     => [ 'POST', '/wp/v2/users/me', [ 'password' => '' ] ],
 			'a read'                => [ 'GET', '/wp/v2/users/me', [ 'email' => 'other@example.test' ] ],
 			'another user'          => [ 'POST', '/wp/v2/users/99', [ 'email' => 'other@example.test' ] ],
@@ -722,6 +736,479 @@ class TwoFactorSetupTest extends TestCase {
 		$this->assertFalse( no_application_passwords( false, null ), 'never turns one on' );
 	}
 
+
+	// --- 0.17.0 fix batch r1a: the session token, the site, the pass, REST (RT-P-01, RT-P-07, Q6, Q7, Q11, CH-02) ---
+
+	/**
+	 * A request authenticated by one validated cookie while the LOGGED_IN
+	 * cookie is missing, forged, or carries another of the user's sessions.
+	 *
+	 * @param string $scheme    The scheme core validated: `auth` or `secure_auth`.
+	 * @param string $logged_in What wp_get_session_token() would parse from LOGGED_IN.
+	 */
+	private function setup_session_judged_by_cookie( string $scheme, string $logged_in ): WP_User {
+		$user = $this->user( self::USER, [], false );
+
+		$this->setup_session();
+		$GLOBALS['__wp_sessions'][ self::USER ]['full-tok'] = [ 'login' => time(), 'vip_saml' => true, 'vip_saml_site' => 1, 'vip_saml_2fa' => time() ];
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+
+		// wp_get_session_token() parses LOGGED_IN and validates nothing.
+		$GLOBALS['__wp_session_token'] = $logged_in;
+		record_authenticating_cookie( [ 'token' => 'tok-10', 'scheme' => $scheme ], $user );
+
+		return $user;
+	}
+
+	/** @return array<string, array{string, string}> */
+	public static function unvalidated_logged_in_cookies(): array {
+		return [
+			'SECURE_AUTH only'                                      => [ 'secure_auth', '' ],
+			'AUTH only'                                             => [ 'auth', '' ],
+			'a forged LOGGED_IN token'                              => [ 'secure_auth', 'forged-token' ],
+			'a forged LOGGED_IN token, AUTH'                        => [ 'auth', 'forged-token' ],
+			'the LOGGED_IN token of the same user\'s full session'  => [ 'secure_auth', 'full-tok' ],
+		];
+	}
+
+	/** @dataProvider unvalidated_logged_in_cookies */
+	public function test_a_setup_session_stays_read_level_whatever_the_logged_in_cookie_says( string $scheme, string $logged_in ): void {
+		$this->turn_on();
+		$this->setup_session_judged_by_cookie( $scheme, $logged_in );
+
+		$this->assertTrue( is_setup_session(), 'the session that authenticated the request is the setup session' );
+		$this->assertFalse( should_refuse_session( self::USER ), 'the gate judges the same token and accepts the live setup session' );
+
+		$this->assertSame( [ 'read' ], restrict_setup_caps( [ 'read' ], 'read', self::USER, [] ) );
+		foreach ( [ 'manage_options', 'edit_users', 'promote_users', 'install_plugins', 'create_app_password', 'edit_posts' ] as $cap ) {
+			$this->assertSame( [ 'do_not_allow' ], restrict_setup_caps( [ $cap ], $cap, self::USER, [ self::USER ] ), $cap );
+		}
+
+		$password = $this->errors();
+		guard_profile( $password, true, (object) [ 'ID' => self::USER, 'user_pass' => 'new-secret' ] );
+		$this->assertArrayHasKey( 'vip_sso_2fa_setup_restricted', $password->added, 'password change over the profile' );
+
+		$rest = guard_rest_user( (object) [ 'ID' => self::USER, 'user_email' => 'other@example.test' ], null );
+		$this->assertInstanceOf( WP_Error::class, $rest, 'email change over REST' );
+
+		$before = refuse_rest_user_change( new \stdClass(), [], $this->rest_request( 'POST', '/wp/v2/users/me', [ 'password' => 'new-secret-value' ] ) );
+		$this->assertInstanceOf( WP_Error::class, $before );
+		$this->assertSame( 403, $before->get_error_data()['status'] );
+
+		$this->assertFalse( no_application_passwords( true, null ), 'no application passwords' );
+	}
+
+	public function test_a_setup_session_minted_through_the_acs_is_still_refused_with_only_the_auth_cookie(): void {
+		// The red-team PoC 01 scenario: mint a real setup session, then drop the LOGGED_IN cookie.
+		$page = $this->setup_page();
+		$this->post( $this->form_token( $page ) );
+
+		$tokens = array_keys( $GLOBALS['__wp_sessions'][ self::USER ] );
+		$this->assertCount( 1, $tokens );
+
+		$user = new WP_User( self::USER, 'u10@example.test' );
+		$GLOBALS['__wp_current_user_id'] = self::USER;
+		$GLOBALS['__wp_session_token']   = '';
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		record_authenticating_cookie( [ 'token' => (string) $tokens[0], 'scheme' => 'secure_auth' ], $user );
+
+		$this->assertTrue( is_setup_session() );
+		$this->assertSame( [ 'do_not_allow' ], restrict_setup_caps( [ 'manage_options' ], 'manage_options', self::USER, [] ) );
+		$this->assertFalse( no_application_passwords( true, null ) );
+
+		$errors = $this->errors();
+		guard_profile( $errors, true, (object) [ 'ID' => self::USER, 'user_pass' => 'new-secret' ] );
+		$this->assertArrayHasKey( 'vip_sso_2fa_setup_restricted', $errors->added );
+	}
+
+	public function test_a_signed_in_request_with_no_established_token_is_restricted_while_the_user_holds_a_live_setup_session(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$GLOBALS['__wp_session_token'] = 'tok-10';
+
+		$this->assertTrue( is_setup_session(), 'a LOGGED_IN token nothing validated does not establish a session' );
+		$this->assertSame( [ 'do_not_allow' ], restrict_setup_caps( [ 'manage_options' ], 'manage_options', self::USER, [] ) );
+
+		// An unvalidated marker (a cookie with no token) is the same.
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ] = [ '' => true ];
+		$this->assertTrue( is_setup_session() );
+
+		// A user with no live setup session is left alone, and so is a lapsed one.
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$this->assertFalse( is_setup_session() );
+
+		$this->setup_session( self::USER, time() - 5 );
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$this->assertFalse( is_setup_session(), 'a lapsed setup session restricts nothing' );
+
+		// The ACS request itself is not a signed-in request.
+		$this->setup_session();
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$GLOBALS['vip_simple_saml_authenticating'] = true;
+		$this->assertFalse( is_setup_session() );
+	}
+
+	public function test_a_full_session_is_unaffected_even_when_the_user_holds_a_setup_session_elsewhere(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+
+		// Another browser's full session, the one that authenticated this request.
+		$GLOBALS['__wp_sessions'][ self::USER ]['full-tok'] = [ 'login' => time(), 'vip_saml' => true, 'vip_saml_site' => 1, 'vip_saml_2fa' => time() ];
+		$GLOBALS['vip_sso_cookie_tokens']                   = [ self::USER => [ 'full-tok' => true ] ];
+		$GLOBALS['__wp_session_token']                      = 'full-tok';
+
+		$this->assertFalse( is_setup_session() );
+		$this->assertSame( [ 'manage_options' ], restrict_setup_caps( [ 'manage_options' ], 'manage_options', self::USER, [] ) );
+		$this->assertTrue( no_application_passwords( true, null ) );
+
+		$errors = $this->errors();
+		guard_profile( $errors, true, (object) [ 'ID' => self::USER, 'user_pass' => 'new-secret', 'user_email' => 'other@example.test' ] );
+		$this->assertSame( [], $errors->added );
+
+		// A request authenticated by both cookies, one of them the setup session, is restricted (fail closed).
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ]['tok-10'] = true;
+		$this->assertTrue( is_setup_session() );
+	}
+
+	public function test_the_grant_check_reads_the_validated_session_not_the_logged_in_cookie(): void {
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+
+		// The administrator's request is authenticated by a password-only session; the LOGGED_IN cookie names a code session.
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true ] );
+		$GLOBALS['__wp_sessions'][ self::ADMIN ]['code-tok'] = [ 'login' => time(), 'vip_saml' => true, 'vip_saml_2fa' => time() ];
+		$GLOBALS['__wp_session_token']                        = 'code-tok';
+
+		$this->assertFalse( session_is_two_factor( self::ADMIN ) );
+		$this->assertFalse( grant_pass( self::USER, 1, 72, self::ADMIN ) );
+		$this->assertEmpty( $this->pass_meta() );
+
+		// With no validated cookie there is no session to call a code session.
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$GLOBALS['__wp_session_token'] = 'code-tok';
+		$this->assertFalse( session_is_two_factor( self::ADMIN ) );
+	}
+
+	// --- RT-P-07: a setup session is valid on the site that granted it only ---
+
+	public function test_a_setup_session_from_site_b_is_refused_on_site_c(): void {
+		$session = [ 'vip_saml' => true, 'vip_saml_site' => 2, 'vip_saml_2fa_setup' => time() + 600 ];
+
+		$GLOBALS['__wp_current_blog'] = 2;
+		$this->assertNull( session_refusal( $session, self::USER ), 'the site that granted it' );
+
+		$GLOBALS['__wp_current_blog'] = 3;
+		$this->assertSame( 'setup_site', session_refusal( $session, self::USER ), 'a sibling site' );
+
+		unset( $session['vip_saml_site'] );
+		$GLOBALS['__wp_current_blog'] = 2;
+		$this->assertSame( 'setup_site', session_refusal( $session, self::USER ), 'a session with no site fails closed' );
+
+		$expired = [ 'vip_saml' => true, 'vip_saml_site' => 2, 'vip_saml_2fa_setup' => time() - 1 ];
+		$this->assertSame( 'setup_expired', session_refusal( $expired, self::USER ), 'on its own site it still ends after its hour' );
+	}
+
+	public function test_the_gate_refuses_a_setup_session_on_a_sibling_site_and_logs_the_reason(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->setup_session();
+		$GLOBALS['__wp_current_blog'] = 3;
+
+		$this->assertTrue( should_refuse_session( self::USER ) );
+
+		$GLOBALS['__wp_current_blog'] = 1;
+		unset( $GLOBALS['vip_sso_refused_sessions'] );
+		$this->assertFalse( should_refuse_session( self::USER ), 'the granting site accepts it' );
+	}
+
+	// --- Q6: the handler refuses what the row would not offer ---
+
+	public function test_a_grant_by_a_person_is_refused_for_a_user_with_an_accepted_factor(): void {
+		$this->turn_on();
+		$this->user( self::USER, [ self::TOTP ] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$this->assertFalse( grant_pass( self::USER, 1, 72, self::ADMIN ) );
+		$this->assertEmpty( $this->pass_meta(), 'no pass is stored for a user who has a factor' );
+		$this->assertStringContainsString( '"event":"two_factor_setup_pass_refused"', $this->log_text() );
+		$this->assertStringContainsString( '"reason":"has_factor"', $this->log_text() );
+		$this->assertSame( 'refused', run_pass_operation( self::USER, 'grant' ), 'through the handler operation too' );
+		$this->assertEmpty( $this->pass_meta() );
+	}
+
+	public function test_a_grant_by_a_person_is_refused_while_the_site_is_in_enroll_mode(): void {
+		$this->turn_on( [ 'two_factor_unenrolled' => 'enroll' ] );
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$this->assertFalse( grant_pass( self::USER, 1, 72, self::ADMIN ) );
+		$this->assertEmpty( $this->pass_meta() );
+		$this->assertStringContainsString( '"reason":"enroll_mode"', $this->log_text() );
+		$this->assertSame( 'refused', run_pass_operation( self::USER, 'grant' ) );
+	}
+
+	public function test_a_grant_the_row_would_offer_still_succeeds(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
+		$this->assertNotEmpty( $this->pass_meta() );
+	}
+
+	public function test_the_environment_may_still_grant_in_enroll_mode_or_to_a_user_with_a_factor(): void {
+		// WP-CLI is the environment's own authority and warns instead (class-two-factor-cli.php).
+		$this->turn_on( [ 'two_factor_unenrolled' => 'enroll' ] );
+		$this->user( self::USER, [ self::TOTP ] );
+
+		$this->assertTrue( grant_pass( self::USER, 1, 72, 0 ) );
+	}
+
+	// --- Q7: revoke needs no code session (accepted as is) ---
+
+	public function test_a_revoke_from_a_session_without_a_code_is_allowed(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->assertTrue( grant_pass( self::USER, 1, 72, 0 ) );
+
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true ] );
+		$this->assertFalse( session_is_two_factor( self::ADMIN ), 'precondition: no code in this session' );
+
+		$this->assertSame( 'revoked', run_pass_operation( self::USER, 'revoke' ) );
+		$this->assertEmpty( $this->pass_meta() );
+		$this->assertStringContainsString( '"event":"two_factor_setup_pass_revoked"', $this->log_text() );
+	}
+
+	// --- Q11 and CH-02: exact email compare, batch and method override, route case ---
+
+	public function test_a_case_only_email_change_over_rest_is_refused(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+
+		$refused = refuse_rest_user_change( new \stdClass(), [], $this->rest_request( 'POST', '/wp/v2/users/me', [ 'email' => 'U10@example.test' ] ) );
+		$this->assertInstanceOf( WP_Error::class, $refused );
+
+		$prepared = guard_rest_user( (object) [ 'ID' => self::USER, 'user_email' => 'U10@example.test' ], null );
+		$this->assertInstanceOf( WP_Error::class, $prepared );
+	}
+
+	public function test_the_rest_route_is_matched_the_way_core_matches_it_ignoring_case(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+
+		foreach ( [ '/WP/V2/USERS/ME', '/wp/v2/Users/me/', '/wp/V2/users/' . self::USER, '/wp/v2/users/00' . self::USER ] as $route ) {
+			$refused = refuse_rest_user_change( new \stdClass(), [], $this->rest_request( 'POST', $route, [ 'email' => 'other@example.test' ] ) );
+			$this->assertInstanceOf( WP_Error::class, $refused, $route );
+			$this->assertSame( 403, $refused->get_error_data()['status'] );
+		}
+
+		$other = new \stdClass();
+		$this->assertSame( $other, refuse_rest_user_change( $other, [], $this->rest_request( 'POST', '/WP/V2/USERS/99', [ 'email' => 'other@example.test' ] ) ), 'another user stays alone' );
+	}
+
+	/**
+	 * What core does for each sub-request of POST /batch/v1 (WP_REST_Server::serve_batch_request_v1()):
+	 * a request for the path with the sub-request's own method and body, dispatched on its own, so
+	 * rest_request_before_callbacks fires once per sub-request with the real route.
+	 *
+	 * @param array<int, array{method?: string, path: string, body?: array}> $items The batch.
+	 * @return array<int, mixed> What the filter answers for each.
+	 */
+	private function dispatch_batch( array $items ): array {
+		$out = [];
+
+		foreach ( $items as $item ) {
+			$parsed  = (array) parse_url( $item['path'] );
+			$request = $this->rest_request( $item['method'] ?? 'POST', (string) ( $parsed['path'] ?? '' ), $item['body'] ?? [] );
+
+			$out[] = apply_filters( 'rest_request_before_callbacks', new \stdClass(), [], $request );
+		}
+
+		return $out;
+	}
+
+	public function test_a_setup_session_cannot_change_email_or_password_through_batch_v1(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+		$this->real_hooks();
+
+		$answers = $this->dispatch_batch(
+			[
+				[ 'method' => 'POST', 'path' => '/wp/v2/users/me', 'body' => [ 'email' => 'other@example.test' ] ],
+				[ 'method' => 'PUT', 'path' => '/wp/v2/users/' . self::USER, 'body' => [ 'password' => 'new-secret-value' ] ],
+				[ 'method' => 'PATCH', 'path' => '/wp/v2/users/me?context=edit', 'body' => [ 'email' => 'other@example.test' ] ],
+				[ 'method' => 'POST', 'path' => '/WP/V2/USERS/ME', 'body' => [ 'password' => 'new-secret-value' ] ],
+			]
+		);
+
+		foreach ( $answers as $i => $answer ) {
+			$this->assertInstanceOf( WP_Error::class, $answer, "batch item {$i}" );
+			$this->assertSame( 'rest_forbidden', $answer->get_error_code() );
+			$this->assertSame( 403, $answer->get_error_data()['status'] );
+		}
+	}
+
+	public function test_a_full_session_is_not_refused_through_batch_v1(): void {
+		$this->user( self::USER, [], false );
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->real_hooks();
+
+		foreach ( $this->dispatch_batch( [ [ 'method' => 'POST', 'path' => '/wp/v2/users/me', 'body' => [ 'email' => 'other@example.test' ] ] ] ) as $answer ) {
+			$this->assertNotInstanceOf( WP_Error::class, $answer );
+		}
+	}
+
+	public function test_a_setup_session_cannot_change_email_or_password_through_the_method_override_header(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+		$this->real_hooks();
+
+		// core's serve_request() tunnels the verb: a POST with X-HTTP-Method-Override (or _method) becomes that verb
+		// on the request object before dispatch.
+		foreach ( [ 'PUT', 'PATCH', 'patch', 'POST' ] as $override ) {
+			$request = $this->rest_request( 'POST', '/wp/v2/users/me', [ 'email' => 'other@example.test', 'password' => 'new-secret-value' ] );
+			$request->set_method( $override );
+
+			$answer = apply_filters( 'rest_request_before_callbacks', new \stdClass(), [], $request );
+
+			$this->assertInstanceOf( WP_Error::class, $answer, "override {$override}" );
+			$this->assertSame( 'rest_forbidden', $answer->get_error_code() );
+			$this->assertSame( 403, $answer->get_error_data()['status'] );
+		}
+	}
+
+
+	// --- verify r1 V-01, V-02, V-12: core's order, no recursion, a backstop ---
+
+	/**
+	 * Run determine_current_user the way core does: the user is unresolved
+	 * (get_current_user_id() runs the filter again) until the chain ends. A
+	 * callback at priority 10 stands in for the cookie validation, one at 20
+	 * for the application-password check; the plugin's own hooks run around them.
+	 *
+	 * @param WP_User       $user     The user the request authenticates as.
+	 * @param string|null   $token    The session token the validated cookie carries, or null for none.
+	 * @param callable|null $during   Runs inside the chain, after the user is known.
+	 * @return int The resolved user ID, 0 when the plugin's gate refused the session.
+	 */
+	private function core_resolves_user( WP_User $user, ?string $token, ?callable $during = null ): int {
+		$GLOBALS['__wp_core_unresolved'] = true;
+		$GLOBALS['__wp_core_depth']      = 0;
+		$GLOBALS['__wp_current_user_id'] = 0;
+
+		add_filter(
+			'determine_current_user',
+			function ( $id ) use ( $user, $token, $during ) {
+				if ( null !== $token ) {
+					record_authenticating_cookie( [ 'token' => $token, 'scheme' => 'auth' ], $user );
+				}
+
+				if ( $during ) {
+					$during( $user );
+				}
+
+				return $user->ID;
+			},
+			10
+		);
+
+		try {
+			$resolved = (int) apply_filters( 'determine_current_user', false );
+		} finally {
+			unset( $GLOBALS['__wp_core_unresolved'], $GLOBALS['__wp_core_depth'] );
+		}
+
+		$GLOBALS['__wp_current_user_id'] = $resolved;
+
+		return $resolved;
+	}
+
+	public function test_an_application_password_check_inside_determine_current_user_does_not_recurse(): void {
+		$user = $this->user( self::USER, [], false );
+		$this->real_hooks();
+
+		$answer = null;
+		$id     = $this->core_resolves_user(
+			$user,
+			null,
+			function ( $user ) use ( &$answer ) {
+				// wp_authenticate_application_password() asks this, before the user is set.
+				$answer = apply_filters( 'wp_is_application_passwords_available_for_user', true, $user );
+			}
+		);
+
+		$this->assertSame( self::USER, $id, 'the application-password request resolves its user' );
+		$this->assertTrue( $answer, 'application passwords are not touched while the user resolves' );
+		$this->assertTrue( no_application_passwords( true, $user ), 'and still on afterwards for a user with no setup session' );
+	}
+
+	public function test_a_user_in_a_setup_session_still_resolves_over_an_application_password_and_is_restricted_after(): void {
+		$user = $this->user( self::USER, [], false );
+		$this->setup_session();
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$this->real_hooks();
+
+		$id = $this->core_resolves_user( $user, null, fn( $u ) => apply_filters( 'wp_is_application_passwords_available_for_user', true, $u ) );
+
+		$this->assertSame( self::USER, $id );
+		$this->assertTrue( is_setup_session(), 'no validated token and a live setup session: restricted once the user is set (fail closed)' );
+		$this->assertFalse( no_application_passwords( true, $user ) );
+	}
+
+	public function test_an_out_of_scope_user_at_scope_admins_resolves_without_recursing(): void {
+		$this->turn_on( [ 'two_factor_scope' => 'admins' ] );
+		$user = $this->user( self::USER, [], false );
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_site' => 1, 'vip_saml_2fa_exempt' => time() ] );
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$GLOBALS['__wp_core_caps_pipeline'] = true;
+		$this->real_hooks();
+
+		// The gate (priority 99) judges the exempt session with user_can(), which runs map_meta_cap.
+		$id = $this->core_resolves_user( $user, 'tok-10' );
+
+		$this->assertSame( self::USER, $id, 'the exempt session of an out-of-scope user is accepted' );
+		$this->assertFalse( \WPVIP\SSO\Security\user_is_resolving(), 'the resolving mark is cleared when the chain ends' );
+	}
+
+	public function test_the_cap_checks_skip_while_the_user_resolves_and_apply_after(): void {
+		$this->setup_session();
+		$GLOBALS['vip_sso_resolving_user'] = 1;
+		$this->assertSame( [ 'manage_options' ], restrict_setup_caps( [ 'manage_options' ], 'manage_options', self::USER, [] ) );
+		$this->assertSame( [ 'manage_options' => true ], restrict_setup_allcaps( [ 'manage_options' => true ], [ 'manage_options' ], [], $this->user( self::USER, [], false ) ) );
+
+		unset( $GLOBALS['vip_sso_resolving_user'] );
+		$this->assertSame( [ 'do_not_allow' ], restrict_setup_caps( [ 'manage_options' ], 'manage_options', self::USER, [] ) );
+	}
+
+	public function test_a_later_map_meta_cap_callback_cannot_grant_a_setup_session_a_capability(): void {
+		$user = $this->user( self::USER, [], true );
+		$user->caps['edit_posts']   = true;
+		$user->caps['custom_thing'] = true;
+		$this->setup_session();
+		$GLOBALS['__wp_core_caps_pipeline'] = true;
+		$this->real_hooks();
+
+		// Site or plugin code maps a custom capability to a primitive the role holds, after ours at priority 0.
+		add_filter( 'map_meta_cap', fn( $caps, $cap ) => 'custom_thing' === $cap ? [ 'edit_posts' ] : $caps, 10, 2 );
+
+		$this->assertFalse( user_can( $user, 'custom_thing' ), 'the backstop removes the primitive the late callback granted' );
+		$this->assertFalse( user_can( $user, 'edit_posts' ) );
+		$this->assertFalse( user_can( $user, 'manage_options' ) );
+		$this->assertTrue( user_can( $user, 'read' ) || ! $user->has_cap( 'read' ), 'read is not removed by the backstop' );
+
+		$allcaps = restrict_setup_allcaps( [ 'read' => true, 'level_0' => true, 'edit_posts' => true ], [ 'edit_posts' ], [], $user );
+		$this->assertSame( [ 'read' => true, 'level_0' => true, 'edit_posts' => false ], $allcaps );
+
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->assertTrue( user_can( $user, 'custom_thing' ), 'a full session keeps what the late callback maps' );
+	}
+
 	// --- the pass (3.5) --------------------------------------------------------
 
 	public function test_a_pass_is_one_site_one_use_and_expires(): void {
@@ -806,8 +1293,16 @@ class TwoFactorSetupTest extends TestCase {
 
 		revoke_pass( self::USER );
 
+		$this->sign_in_as( self::ADMIN, [ 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		$this->assertTrue( grant_pass( self::USER, 1, 72, self::ADMIN ), 'Two Factor\'s own login with a provider that counts' );
+
+		revoke_pass( self::USER );
+
+		$this->sign_in_as( self::ADMIN, [ 'two-factor-login' => time(), 'two-factor-provider' => 'Two_Factor_Email' ] );
+		$this->assertFalse( grant_pass( self::USER, 1, 72, self::ADMIN ), 'the Email provider is no factor (D5, V-11)' );
+
 		$this->sign_in_as( self::ADMIN, [ 'two-factor-login' => time() ] );
-		$this->assertTrue( grant_pass( self::USER, 1, 72, self::ADMIN ), 'Two Factor\'s own login' );
+		$this->assertFalse( grant_pass( self::USER, 1, 72, self::ADMIN ), 'a login that names no provider' );
 
 		$log = $this->log_text();
 		$this->assertStringContainsString( '"event":"two_factor_setup_pass_granted"', $log );

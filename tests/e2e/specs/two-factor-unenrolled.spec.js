@@ -226,6 +226,33 @@ test.describe( '8. refuse mode: a setup pass', () => {
 			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( get_userdata( ${ ids.target } )->user_email );` ), 'the REST email change did nothing' ).toBe( `${ TARGET }@example.test` );
 			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( get_userdata( ${ ids.target } )->user_pass );` ), 'the REST password change did nothing' ).toBe( hashBefore );
 
+			// REST email and password through /batch/v1 and through the method-override header, and a case-only email.
+			const batch = await request.post( `${ BASE }/wp-json/batch/v1`, {
+				headers: { ...rest, 'Content-Type': 'application/json' },
+				maxRedirects: 0,
+				data: { requests: [ { method: 'POST', path: '/wp/v2/users/me', body: { email: NEW_EMAIL } }, { method: 'POST', path: '/wp/v2/users/me', body: { password: 'a-setup-session-test-value-1' } } ] },
+			} );
+			const batched = ( await batch.json() ).responses ?? [];
+			expect( batched.map( ( r ) => r.status ), 'every batch sub-request is refused' ).toEqual( [ 403, 403 ] );
+			const override = await request.post( `${ BASE }/wp-json/wp/v2/users/me`, { headers: { ...rest, 'X-HTTP-Method-Override': 'PATCH' }, maxRedirects: 0, form: { email: NEW_EMAIL } } );
+			expect( override.status(), 'a method override does not get past the guard' ).toBe( 403 );
+			const caseOnly = await request.post( `${ BASE }/wp-json/wp/v2/users/me`, { headers: rest, maxRedirects: 0, form: { email: `${ TARGET }@EXAMPLE.test` } } );
+			expect( caseOnly.status(), 'a case-only email change is a change' ).toBe( 403 );
+			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( get_userdata( ${ ids.target } )->user_email );` ), 'none of them changed the address' ).toBe( `${ TARGET }@example.test` );
+
+			// RT-P-01: only the authentication cookie, no logged-in cookie, is still the setup session.
+			const authOnly = cookie.split( '; ' ).filter( ( c ) => ! c.startsWith( 'wordpress_logged_in_' ) ).join( '; ' );
+			expect( authOnly, 'the test dropped the logged-in cookie' ).not.toBe( cookie );
+			const authOnlyNonce = ( await ( await request.get( `${ BASE }/wp-admin/admin-ajax.php?action=rest-nonce`, { headers: { Cookie: authOnly } } ) ).text() ).trim();
+			const authOnlyRest = { Cookie: authOnly, 'X-WP-Nonce': authOnlyNonce };
+			const authOnlyEmail = await request.post( `${ BASE }/wp-json/wp/v2/users/me`, { headers: authOnlyRest, maxRedirects: 0, form: { email: NEW_EMAIL } } );
+			expect( authOnlyEmail.ok(), 'the authentication cookie alone does not lift the email limit' ).toBe( false );
+			const authOnlyAppPassword = await request.post( `${ BASE }/wp-json/wp/v2/users/me/application-passwords`, { headers: authOnlyRest, maxRedirects: 0, form: { name: 'e2e-auth-cookie-only' } } );
+			expect( authOnlyAppPassword.ok(), 'nor the application password limit' ).toBe( false );
+			const authOnlyScreen = await request.get( `${ BASE }/wp-admin/options-general.php`, { headers: { Cookie: authOnly }, maxRedirects: 0 } );
+			expect( authOnlyScreen.status(), 'nor a screen the role would allow' ).toBe( 403 );
+			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( count( WP_Application_Passwords::get_user_application_passwords( ${ ids.target } ) ) );` ), 'no application password exists' ).toBe( 0 );
+
 			for ( const screen of [ 'plugins.php', 'users.php', 'options-general.php' ] ) {
 				const denied = await page.goto( `${ BASE }/wp-admin/${ screen }` );
 				expect( /** @type {import('@playwright/test').Response} */ ( denied ).status(), `${ screen } is refused` ).toBe( 403 );

@@ -1544,6 +1544,9 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 		public function get( $token ) {
 			return $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] ?? null;
 		}
+		public function get_all() {
+			return array_values( $GLOBALS['__wp_sessions'][ $this->user_id ] ?? [] );
+		}
 		public function destroy( $token ) {
 			unset( $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] );
 		}
@@ -1614,6 +1617,22 @@ require_once __DIR__ . '/shims/telemetry-recorder.php';
 
 if ( ! function_exists( 'get_current_user_id' ) ) {
 	function get_current_user_id() {
+		// A test arms __wp_core_unresolved to behave like core while it resolves the user:
+		// the user is not set yet, so the call runs determine_current_user again.
+		if ( ! empty( $GLOBALS['__wp_core_unresolved'] ) ) {
+			$GLOBALS['__wp_core_depth'] = (int) ( $GLOBALS['__wp_core_depth'] ?? 0 ) + 1;
+
+			if ( $GLOBALS['__wp_core_depth'] > 8 ) {
+				throw new RuntimeException( 'determine_current_user recursion: get_current_user_id() called while the user is unresolved' );
+			}
+
+			try {
+				apply_filters( 'determine_current_user', false );
+			} finally {
+				--$GLOBALS['__wp_core_depth'];
+			}
+		}
+
 		return (int) ( $GLOBALS['__wp_current_user_id'] ?? 0 );
 	}
 }

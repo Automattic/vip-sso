@@ -55,7 +55,11 @@ const SETUP_CAPS = array( 'read', 'level_0' );
  * real order.
  */
 function bootstrap() {
+	// Mark the time core is still resolving the current user, so nothing below asks who it is then.
+	add_filter( 'determine_current_user', '\\WPVIP\\SSO\\Security\\user_resolution_started', -PHP_INT_MAX );
+	add_filter( 'determine_current_user', '\\WPVIP\\SSO\\Security\\user_resolution_ended', PHP_INT_MAX );
 	add_filter( 'map_meta_cap', __NAMESPACE__ . '\\restrict_setup_caps', 0, 4 );
+	add_filter( 'user_has_cap', __NAMESPACE__ . '\\restrict_setup_allcaps', PHP_INT_MAX, 4 );
 	add_action( 'user_profile_update_errors', __NAMESPACE__ . '\\guard_profile', 0, 3 );
 	add_filter( 'rest_pre_insert_user', __NAMESPACE__ . '\\guard_rest_user', 10, 2 );
 	add_filter( 'rest_request_before_callbacks', __NAMESPACE__ . '\\refuse_rest_user_change', 0, 3 );
@@ -193,6 +197,11 @@ function render_setup_page( $user, array $record ) {
  * @return string[]
  */
 function restrict_setup_caps( $caps, $cap, $user_id, $args = array() ) {
+	// Called from the second-factor gate inside determine_current_user: the current user is not known yet.
+	if ( \WPVIP\SSO\Security\user_is_resolving() ) {
+		return $caps;
+	}
+
 	$current = (int) get_current_user_id();
 
 	if ( ! $user_id || (int) $user_id !== $current || ! TwoFactor\is_setup_session() ) {
@@ -208,6 +217,46 @@ function restrict_setup_caps( $caps, $cap, $user_id, $args = array() ) {
 	}
 
 	return array( 'do_not_allow' );
+}
+
+/**
+ * Filter callback for `user_has_cap` at the last priority: a backstop for
+ * restrict_setup_caps(). A later `map_meta_cap` callback (site or plugin code
+ * mapping a custom capability to a primitive) can replace `do_not_allow`; this
+ * removes every capability except the setup set from the current user's
+ * capabilities for the check, so the primitive it mapped to is not held
+ * (verify 0.17.0 r1 V-12).
+ *
+ * @param bool[]   $allcaps All the user's capabilities.
+ * @param string[] $caps    Primitive capabilities being checked.
+ * @param array    $args    Arguments of the check.
+ * @param \WP_User $user    The user.
+ * @return bool[]
+ */
+function restrict_setup_allcaps( $allcaps, $caps = array(), $args = array(), $user = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes all four.
+	if ( ! is_object( $user ) || empty( $user->ID ) || \WPVIP\SSO\Security\user_is_resolving() ) {
+		return $allcaps;
+	}
+
+	if ( get_current_user_id() !== (int) $user->ID || ! TwoFactor\is_setup_session() ) {
+		return $allcaps;
+	}
+
+	$allcaps = (array) $allcaps;
+
+	foreach ( array_keys( $allcaps ) as $name ) {
+		if ( ! in_array( (string) $name, SETUP_CAPS, true ) ) {
+			$allcaps[ $name ] = false;
+		}
+	}
+
+	foreach ( (array) $caps as $name ) {
+		if ( ! in_array( (string) $name, SETUP_CAPS, true ) ) {
+			$allcaps[ $name ] = false;
+		}
+	}
+
+	return $allcaps;
 }
 
 /**
@@ -366,7 +415,7 @@ function refuse_rest_user_change( $response, $handler = array(), $request = null
 
 	$own = (int) get_current_user_id();
 
-	if ( ! preg_match( '#^/wp/v2/users/(me|\d+)/?$#', (string) $request->get_route(), $match ) ) {
+	if ( ! preg_match( '#^/wp/v2/users/(me|\d+)/?$#i', (string) $request->get_route(), $match ) ) {
 		return $response;
 	}
 
@@ -413,7 +462,7 @@ function restricted_change( $user ) {
 	if ( isset( $user->user_email ) && '' !== (string) $user->user_email ) {
 		$current = get_userdata( (int) get_current_user_id() );
 
-		if ( ! $current || 0 !== strcasecmp( (string) $user->user_email, (string) $current->user_email ) ) {
+		if ( ! $current || 0 !== strcmp( (string) $user->user_email, (string) $current->user_email ) ) {
 			return 'email';
 		}
 	}
@@ -551,7 +600,7 @@ function pass_active( $user_id, $site_id ) {
 /**
  * Whether the signed-in session is a two-factor session: it passed a code
  * through this plugin's challenge (`vip_saml_2fa`) or through Two Factor's own
- * login (`two-factor-login`). The user must be the one the request is
+ * login (`two-factor-login`) with a provider that counts. The user must be the one the request is
  * signed in as.
  *
  * @param int $user_id The user claiming it.
@@ -560,30 +609,63 @@ function pass_active( $user_id, $site_id ) {
 function session_is_two_factor( $user_id ) {
 	$current = (int) get_current_user_id();
 
-	if ( ! $user_id || (int) $user_id !== $current || ! function_exists( 'wp_get_session_token' ) || ! class_exists( 'WP_Session_Tokens' ) ) {
+	if ( ! $user_id || (int) $user_id !== $current || ! class_exists( 'WP_Session_Tokens' ) ) {
 		return false;
 	}
 
-	$token = wp_get_session_token();
+	// The sessions behind the cookies core validated for this request, never
+	// the unvalidated LOGGED_IN cookie (RT-P-01). Every one of them must be a
+	// two-factor session that counts: a request that also carries a setup session is not.
+	$tokens = \WPVIP\SSO\Security\authenticating_tokens( (int) $user_id );
 
-	if ( ! $token ) {
+	if ( ! $tokens ) {
 		return false;
 	}
 
-	$session = \WP_Session_Tokens::get_instance( (int) $user_id )->get( $token );
+	$manager = \WP_Session_Tokens::get_instance( (int) $user_id );
 
-	return is_array( $session ) && ( ! empty( $session[ TwoFactor\SESSION_COMPLETE ] ) || ! empty( $session['two-factor-login'] ) );
+	foreach ( $tokens as $token ) {
+		$session = $manager->get( $token );
+
+		if ( ! is_array( $session ) || ! session_passed_a_counted_factor( $session ) ) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
+ * Whether a session array passed a second factor that counts: this plugin's
+ * challenge (`vip_saml_2fa`), or Two Factor's own login with a provider that
+ * is not excluded as a factor (the Email provider is, D5, and a session can
+ * earn `two-factor-login` with it; verify 0.17.0 r1 V-11).
+ *
+ * @param array $session The session.
+ * @return bool
+ */
+function session_passed_a_counted_factor( array $session ) {
+	if ( ! empty( $session[ TwoFactor\SESSION_COMPLETE ] ) ) {
+		return true;
+	}
+
+	$provider = (string) ( $session['two-factor-provider'] ?? '' );
+
+	return ! empty( $session['two-factor-login'] ) && '' !== $provider && ! in_array( $provider, TwoFactor\EXCLUDED_PROVIDERS, true );
 }
 
 /**
  * Why a grant is refused, or null when allowed. `$by` below 1 is the
- * environment's own authority (WP-CLI, site code); a user must hold
+ * environment's own authority (WP-CLI, site code): it may grant what a person
+ * could not (the CLI warns about enroll mode instead). A user must hold
  * `edit_user` on the target, not be the target, and be signed in with a
- * two-factor session.
+ * two-factor session; and, as the user-edit row only offers a pass in these
+ * cases, the target must have no accepted factor and the site must not be in
+ * `enroll` mode (a pass would sit unused, or never be spent).
  *
  * @param int $user_id The user the pass is for.
  * @param int $by      Granting user ID, 0 for the environment.
- * @return string|null `invalid_user`, `self`, `session`, `capability` or null.
+ * @return string|null `invalid_user`, `self`, `session`, `capability`, `has_factor`, `enroll_mode` or null.
  */
 function grant_refusal( $user_id, $by ) {
 	if ( $user_id < 1 || ! get_userdata( $user_id ) ) {
@@ -602,7 +684,15 @@ function grant_refusal( $user_id, $by ) {
 		return 'session';
 	}
 
-	return user_can( get_userdata( $by ), 'edit_user', $user_id ) ? null : 'capability';
+	if ( ! user_can( get_userdata( $by ), 'edit_user', $user_id ) ) {
+		return 'capability';
+	}
+
+	if ( TwoFactor\accepted_providers( get_userdata( $user_id ) ) ) {
+		return 'has_factor';
+	}
+
+	return 'enroll' === TwoFactor\unenrolled_mode() ? 'enroll_mode' : null;
 }
 
 /**
@@ -612,7 +702,7 @@ function grant_refusal( $user_id, $by ) {
  * @param int $site_id Blog ID the pass is honored on.
  * @param int $hours   Life in hours (clamped 1 through 168).
  * @param int $by      Granting user ID, 0 for WP-CLI.
- * @return bool False when refused (self, a session without two-factor, no capability, no such user).
+ * @return bool False when refused (self, a session without two-factor, no capability, no such user, a user with a factor, enroll mode for a person granting).
  */
 function grant_pass( $user_id, $site_id, $hours, $by ) {
 	$user_id = (int) $user_id;
