@@ -1,7 +1,8 @@
 <?php
 /**
- * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`, and the
- * account-binding commands `bind`, `unbind` and `bindings`.
+ * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`, the
+ * account-binding commands `bind`, `unbind` and `bindings`, and (0.17.0) the
+ * `wp vip-sso two-factor` commands (Two_Factor_CLI, src/class-two-factor-cli.php).
  *
  * Prints configuration state without ever printing secrets. Useful over
  * `vip cli` when a customer says "SSO is broken" and you need to know in

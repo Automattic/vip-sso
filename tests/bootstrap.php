@@ -1929,6 +1929,7 @@ if ( is_file( dirname( __DIR__ ) . '/src/sp-signing-key.php' ) ) {
 require_once dirname( __DIR__ ) . '/src/security.php';
 require_once __DIR__ . '/shims/two-factor-cookie.php';
 require_once dirname( __DIR__ ) . '/src/two-factor.php';
+require_once dirname( __DIR__ ) . '/src/two-factor-setup.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
 require_once dirname( __DIR__ ) . '/src/audience-binding.php';
