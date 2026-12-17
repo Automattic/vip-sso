@@ -137,7 +137,32 @@ if ( ! function_exists( 'wp_validate_redirect' ) ) {
 }
 
 if ( ! function_exists( 'user_can' ) ) {
-	function user_can( $user, $capability ) {
+	function user_can( $user, $capability, ...$args ) {
+		// A test arms __wp_core_caps_pipeline to run core's order: map_meta_cap, then user_has_cap (WP_User::has_cap()).
+		if ( is_object( $user ) && ! empty( $GLOBALS['__wp_core_caps_pipeline'] ) ) {
+			$caps = (array) apply_filters( 'map_meta_cap', [ $capability ], $capability, (int) $user->ID, $args );
+
+			if ( in_array( 'do_not_allow', $caps, true ) ) {
+				return false;
+			}
+
+			$all = [];
+
+			foreach ( $caps as $name ) {
+				$all[ $name ] = $user->has_cap( $name );
+			}
+
+			$all = (array) apply_filters( 'user_has_cap', $all, $caps, array_merge( [ $capability, (int) $user->ID ], $args ), $user );
+
+			foreach ( $caps as $name ) {
+				if ( empty( $all[ $name ] ) ) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
 		return is_object( $user ) && $user->has_cap( $capability );
 	}
 }

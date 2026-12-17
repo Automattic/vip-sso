@@ -2049,6 +2049,51 @@ function attach_saml_session_flag( $session, $user_id = 0 ) {
 }
 
 /**
+ * Action-free filter callbacks for `determine_current_user` (first and last):
+ * count the time core is still working out who the current user is. Anything
+ * reachable from that filter (application-password checks, the second-factor
+ * gate's scope test through map_meta_cap, user_has_cap) must not ask for the
+ * current user then: get_current_user_id() would run determine_current_user
+ * again, until memory runs out (verify 0.17.0 r1 V-01, V-02). While this is
+ * true, use the user ID a filter hands over, or skip.
+ *
+ * @param int|false $user_id Passed through.
+ * @return int|false
+ */
+function user_resolution_started( $user_id ) {
+	$GLOBALS['vip_sso_resolving_user'] = (int) ( $GLOBALS['vip_sso_resolving_user'] ?? 0 ) + 1;
+
+	return $user_id;
+}
+
+/**
+ * See user_resolution_started().
+ *
+ * @param int|false $user_id Passed through.
+ * @return int|false
+ */
+function user_resolution_ended( $user_id ) {
+	$depth = (int) ( $GLOBALS['vip_sso_resolving_user'] ?? 0 ) - 1;
+
+	if ( $depth > 0 ) {
+		$GLOBALS['vip_sso_resolving_user'] = $depth;
+	} else {
+		unset( $GLOBALS['vip_sso_resolving_user'] );
+	}
+
+	return $user_id;
+}
+
+/**
+ * Whether core is still resolving the current user (inside determine_current_user).
+ *
+ * @return bool
+ */
+function user_is_resolving() {
+	return ! empty( $GLOBALS['vip_sso_resolving_user'] );
+}
+
+/**
  * The session tokens of the cookies core accepted for this request's user,
  * in the order core validated them (recorded by record_authenticating_cookie()
  * on `auth_cookie_valid`). This is the one source of "which session is this
@@ -2061,6 +2106,10 @@ function attach_saml_session_flag( $session, $user_id = 0 ) {
  * @return string[] Non-empty tokens; empty when no cookie authenticated the request.
  */
 function authenticating_tokens( $user_id = 0 ) {
+	if ( ! (int) $user_id && user_is_resolving() ) {
+		return array();
+	}
+
 	$user_id = (int) $user_id ? (int) $user_id : (int) get_current_user_id();
 	$tokens  = array();
 
@@ -2107,6 +2156,11 @@ function authenticating_token( $user_id = 0 ) {
  * @return bool
  */
 function request_is_setup_session() {
+	// Never ask who the current user is while core works that out (V-01, V-02).
+	if ( user_is_resolving() ) {
+		return false;
+	}
+
 	$user_id = (int) get_current_user_id();
 
 	if ( ! $user_id || ! class_exists( 'WP_Session_Tokens' ) ) {
@@ -2159,7 +2213,7 @@ function is_live_setup_session( $session ) {
  * @return array|null
  */
 function current_saml_session() {
-	if ( ! class_exists( 'WP_Session_Tokens' ) ) {
+	if ( ! class_exists( 'WP_Session_Tokens' ) || user_is_resolving() ) {
 		return null;
 	}
 

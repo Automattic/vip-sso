@@ -33,6 +33,7 @@ use function WPVIP\SSO\TwoFactorSetup\pass_hours;
 use function WPVIP\SSO\TwoFactorSetup\refuse_pending_email_confirmation;
 use function WPVIP\SSO\TwoFactorSetup\refuse_profile_email_change;
 use function WPVIP\SSO\TwoFactorSetup\refuse_rest_user_change;
+use function WPVIP\SSO\TwoFactorSetup\restrict_setup_allcaps;
 use function WPVIP\SSO\TwoFactorSetup\restrict_setup_caps;
 use function WPVIP\SSO\TwoFactorSetup\revoke_pass;
 use function WPVIP\SSO\TwoFactorSetup\run_pass_operation;
@@ -1082,6 +1083,132 @@ class TwoFactorSetupTest extends TestCase {
 		}
 	}
 
+
+	// --- verify r1 V-01, V-02, V-12: core's order, no recursion, a backstop ---
+
+	/**
+	 * Run determine_current_user the way core does: the user is unresolved
+	 * (get_current_user_id() runs the filter again) until the chain ends. A
+	 * callback at priority 10 stands in for the cookie validation, one at 20
+	 * for the application-password check; the plugin's own hooks run around them.
+	 *
+	 * @param WP_User       $user     The user the request authenticates as.
+	 * @param string|null   $token    The session token the validated cookie carries, or null for none.
+	 * @param callable|null $during   Runs inside the chain, after the user is known.
+	 * @return int The resolved user ID, 0 when the plugin's gate refused the session.
+	 */
+	private function core_resolves_user( WP_User $user, ?string $token, ?callable $during = null ): int {
+		$GLOBALS['__wp_core_unresolved'] = true;
+		$GLOBALS['__wp_core_depth']      = 0;
+		$GLOBALS['__wp_current_user_id'] = 0;
+
+		add_filter(
+			'determine_current_user',
+			function ( $id ) use ( $user, $token, $during ) {
+				if ( null !== $token ) {
+					record_authenticating_cookie( [ 'token' => $token, 'scheme' => 'auth' ], $user );
+				}
+
+				if ( $during ) {
+					$during( $user );
+				}
+
+				return $user->ID;
+			},
+			10
+		);
+
+		try {
+			$resolved = (int) apply_filters( 'determine_current_user', false );
+		} finally {
+			unset( $GLOBALS['__wp_core_unresolved'], $GLOBALS['__wp_core_depth'] );
+		}
+
+		$GLOBALS['__wp_current_user_id'] = $resolved;
+
+		return $resolved;
+	}
+
+	public function test_an_application_password_check_inside_determine_current_user_does_not_recurse(): void {
+		$user = $this->user( self::USER, [], false );
+		$this->real_hooks();
+
+		$answer = null;
+		$id     = $this->core_resolves_user(
+			$user,
+			null,
+			function ( $user ) use ( &$answer ) {
+				// wp_authenticate_application_password() asks this, before the user is set.
+				$answer = apply_filters( 'wp_is_application_passwords_available_for_user', true, $user );
+			}
+		);
+
+		$this->assertSame( self::USER, $id, 'the application-password request resolves its user' );
+		$this->assertTrue( $answer, 'application passwords are not touched while the user resolves' );
+		$this->assertTrue( no_application_passwords( true, $user ), 'and still on afterwards for a user with no setup session' );
+	}
+
+	public function test_a_user_in_a_setup_session_still_resolves_over_an_application_password_and_is_restricted_after(): void {
+		$user = $this->user( self::USER, [], false );
+		$this->setup_session();
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$this->real_hooks();
+
+		$id = $this->core_resolves_user( $user, null, fn( $u ) => apply_filters( 'wp_is_application_passwords_available_for_user', true, $u ) );
+
+		$this->assertSame( self::USER, $id );
+		$this->assertTrue( is_setup_session(), 'no validated token and a live setup session: restricted once the user is set (fail closed)' );
+		$this->assertFalse( no_application_passwords( true, $user ) );
+	}
+
+	public function test_an_out_of_scope_user_at_scope_admins_resolves_without_recursing(): void {
+		$this->turn_on( [ 'two_factor_scope' => 'admins' ] );
+		$user = $this->user( self::USER, [], false );
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_site' => 1, 'vip_saml_2fa_exempt' => time() ] );
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$GLOBALS['__wp_core_caps_pipeline'] = true;
+		$this->real_hooks();
+
+		// The gate (priority 99) judges the exempt session with user_can(), which runs map_meta_cap.
+		$id = $this->core_resolves_user( $user, 'tok-10' );
+
+		$this->assertSame( self::USER, $id, 'the exempt session of an out-of-scope user is accepted' );
+		$this->assertFalse( \WPVIP\SSO\Security\user_is_resolving(), 'the resolving mark is cleared when the chain ends' );
+	}
+
+	public function test_the_cap_checks_skip_while_the_user_resolves_and_apply_after(): void {
+		$this->setup_session();
+		$GLOBALS['vip_sso_resolving_user'] = 1;
+		$this->assertSame( [ 'manage_options' ], restrict_setup_caps( [ 'manage_options' ], 'manage_options', self::USER, [] ) );
+		$this->assertSame( [ 'manage_options' => true ], restrict_setup_allcaps( [ 'manage_options' => true ], [ 'manage_options' ], [], $this->user( self::USER, [], false ) ) );
+
+		unset( $GLOBALS['vip_sso_resolving_user'] );
+		$this->assertSame( [ 'do_not_allow' ], restrict_setup_caps( [ 'manage_options' ], 'manage_options', self::USER, [] ) );
+	}
+
+	public function test_a_later_map_meta_cap_callback_cannot_grant_a_setup_session_a_capability(): void {
+		$user = $this->user( self::USER, [], true );
+		$user->caps['edit_posts']   = true;
+		$user->caps['custom_thing'] = true;
+		$this->setup_session();
+		$GLOBALS['__wp_core_caps_pipeline'] = true;
+		$this->real_hooks();
+
+		// Site or plugin code maps a custom capability to a primitive the role holds, after ours at priority 0.
+		add_filter( 'map_meta_cap', fn( $caps, $cap ) => 'custom_thing' === $cap ? [ 'edit_posts' ] : $caps, 10, 2 );
+
+		$this->assertFalse( user_can( $user, 'custom_thing' ), 'the backstop removes the primitive the late callback granted' );
+		$this->assertFalse( user_can( $user, 'edit_posts' ) );
+		$this->assertFalse( user_can( $user, 'manage_options' ) );
+		$this->assertTrue( user_can( $user, 'read' ) || ! $user->has_cap( 'read' ), 'read is not removed by the backstop' );
+
+		$allcaps = restrict_setup_allcaps( [ 'read' => true, 'level_0' => true, 'edit_posts' => true ], [ 'edit_posts' ], [], $user );
+		$this->assertSame( [ 'read' => true, 'level_0' => true, 'edit_posts' => false ], $allcaps );
+
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->assertTrue( user_can( $user, 'custom_thing' ), 'a full session keeps what the late callback maps' );
+	}
+
 	// --- the pass (3.5) --------------------------------------------------------
 
 	public function test_a_pass_is_one_site_one_use_and_expires(): void {
@@ -1166,8 +1293,16 @@ class TwoFactorSetupTest extends TestCase {
 
 		revoke_pass( self::USER );
 
+		$this->sign_in_as( self::ADMIN, [ 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		$this->assertTrue( grant_pass( self::USER, 1, 72, self::ADMIN ), 'Two Factor\'s own login with a provider that counts' );
+
+		revoke_pass( self::USER );
+
+		$this->sign_in_as( self::ADMIN, [ 'two-factor-login' => time(), 'two-factor-provider' => 'Two_Factor_Email' ] );
+		$this->assertFalse( grant_pass( self::USER, 1, 72, self::ADMIN ), 'the Email provider is no factor (D5, V-11)' );
+
 		$this->sign_in_as( self::ADMIN, [ 'two-factor-login' => time() ] );
-		$this->assertTrue( grant_pass( self::USER, 1, 72, self::ADMIN ), 'Two Factor\'s own login' );
+		$this->assertFalse( grant_pass( self::USER, 1, 72, self::ADMIN ), 'a login that names no provider' );
 
 		$log = $this->log_text();
 		$this->assertStringContainsString( '"event":"two_factor_setup_pass_granted"', $log );
