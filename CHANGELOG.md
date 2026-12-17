@@ -15,6 +15,7 @@ VIP SSO can now require WordPress two-factor authentication after an SSO sign-in
 - **Audit log lines** `two_factor_challenge_issued`, `two_factor_passed`, `two_factor_failed`, `two_factor_refused`, `two_factor_session_refused`, `two_factor_setup_session`, `two_factor_setup_pass_granted`, `two_factor_setup_pass_revoked`, `two_factor_setup_pass_refused` and `two_factor_setup_restricted`. The `login` line has `two_factor` set to `true` after a passed code.
 - **`vip-sso/status` ability** reports `require_2fa`, `two_factor_scope`, `two_factor_unenrolled` and `two_factor_available`. The `two_factor` check of `wp vip-sso preflight` fails when the requirement is on and Two Factor is not available.
 - `uninstall.php` removes the challenge and setup pass user meta.
+- **Operator surfaces.** `wp vip-sso two-factor status --user=<user>` reports the provider types the challenge accepts for that user, filter applied. The `two_factor` preflight check lists callbacks on `wpcom_vip_two_factor_enforcement_cap` and Two Factor's provider filters, and warns in per-site mode when sibling sites hold users without a factor to a weaker rule. An unrecognized `VIP_SAML_2FA_SCOPE` or `VIP_SAML_2FA_UNENROLLED` is named in the `config_sources` warning.
 
 ### Changed
 

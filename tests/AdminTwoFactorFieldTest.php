@@ -176,6 +176,133 @@ class AdminTwoFactorFieldTest extends TestCase {
 		$this->assertNotEmpty( $GLOBALS['__wp_site_transients'] );
 	}
 
+	/**
+	 * Q2 (human review 0.17.0): the sentence names what applies, the radio the
+	 * screen shows, and that is the stored selection, not a fixed strict value.
+	 * With a stored weaker choice and a bad configured value, sign-in uses the
+	 * stored one, so the screen must not say the strict mode applies.
+	 */
+	public function test_the_ignored_value_warning_points_at_the_stored_selection_not_a_fixed_mode(): void {
+		putenv( 'VIP_SAML_2FA_SCOPE=editors' );
+		putenv( 'VIP_SAML_2FA_UNENROLLED=maybe' );
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'two_factor_scope' => 'admins', 'two_factor_unenrolled' => 'enroll' ];
+
+		$html = $this->render();
+
+		$this->assertStringContainsString( '<strong>Warning:</strong> VIP_SAML_2FA_SCOPE is not a recognized value and is ignored. The selection above applies.', $html );
+		$this->assertStringContainsString( '<strong>Warning:</strong> VIP_SAML_2FA_UNENROLLED is not a recognized value and is ignored. The selection above applies.', $html );
+		$this->assertStringNotContainsString( 'Everyone who signs in with SSO applies', $html );
+		$this->assertStringNotContainsString( 'Refuse sign-in applies', $html );
+		$this->assertMatchesRegularExpression( '/value="admins"\s+checked=\'checked\'/', $html, 'the selection above is the stored one' );
+		$this->assertMatchesRegularExpression( '/value="enroll"\s+checked=\'checked\'/', $html );
+
+		// The runtime logs the ignored value; keep that out of the console.
+		$log = (string) tempnam( sys_get_temp_dir(), 'vip-sso-q2' );
+		$was = ini_set( 'error_log', $log );
+
+		$this->assertSame( 'admins', \WPVIP\SSO\TwoFactor\scope(), 'and that is what sign-in applies' );
+		$this->assertSame( 'enroll', \WPVIP\SSO\TwoFactor\unenrolled_mode() );
+
+		ini_set( 'error_log', (string) $was );
+		@unlink( $log ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+	}
+
+	/**
+	 * Q1 (human review 0.17.0): a value from a config source that
+	 * refuses_source_value() refuses decides nothing at sign-in, so the screen
+	 * locks nothing and shows the stored value. The screen and the runtime read
+	 * one predicate (env()).
+	 */
+	public function test_a_refused_config_source_value_locks_nothing_and_the_screen_shows_the_stored_value(): void {
+		$log = (string) tempnam( sys_get_temp_dir(), 'vip-sso-q1' );
+		$was = ini_set( 'error_log', $log );
+
+		$source = [ 'VIP_SAML_REQUIRE_2FA' => false, 'VIP_SAML_2FA_SCOPE' => 'admins', 'VIP_SAML_2FA_UNENROLLED' => 'enroll' ];
+
+		foreach ( $source as $name => $value ) {
+			$this->assertTrue( \WPVIP\SSO\refuses_source_value( $name, $value ), $name . ' is refused from a config source' );
+		}
+
+		add_filter(
+			'vip_simple_saml_config_source',
+			static fn( $value, $name ) => array_key_exists( $name, $source ) ? $source[ $name ] : $value,
+			10,
+			2
+		);
+		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = [ 'require_2fa' => true, 'two_factor_scope' => 'all', 'two_factor_unenrolled' => 'refuse' ];
+
+		try {
+			$this->assertFalse( is_field_locked( 'require_2fa' ) );
+			$this->assertFalse( is_field_locked( 'two_factor_scope' ) );
+			$this->assertFalse( is_field_locked( 'two_factor_unenrolled' ) );
+
+			$html = $this->render();
+
+			$this->assertStringNotContainsString( 'disabled', $html );
+			$this->assertStringNotContainsString( 'Locked: managed by', $html );
+			$this->assertStringNotContainsString( 'is not a recognized value', $html, 'a refused value is not an ignored one: nothing is delivered' );
+			$this->assertMatchesRegularExpression( '/value="1"\s+checked=\'checked\'/', $html, 'the stored requirement' );
+			$this->assertMatchesRegularExpression( '/value="all"\s+checked=\'checked\'/', $html, 'the stored scope' );
+			$this->assertMatchesRegularExpression( '/value="refuse"\s+checked=\'checked\'/', $html, 'the stored mode' );
+			$this->assertDoesNotMatchRegularExpression( '/value="(admins|enroll)"\s+checked/', $html );
+
+			// The runtime agrees with what the screen shows.
+			$this->assertTrue( \WPVIP\SSO\TwoFactor\required() );
+			$this->assertSame( 'all', \WPVIP\SSO\TwoFactor\scope() );
+			$this->assertSame( 'refuse', \WPVIP\SSO\TwoFactor\unenrolled_mode() );
+
+			// And a save is not held back by the refused values: the form's own post decides.
+			$clean = sanitize_settings( [ 'require_2fa' => '', 'two_factor_scope' => 'admins', 'two_factor_unenrolled' => 'enroll' ] );
+
+			$this->assertFalse( $clean['require_2fa'] );
+			$this->assertSame( 'admins', $clean['two_factor_scope'] );
+			$this->assertSame( 'enroll', $clean['two_factor_unenrolled'] );
+		} finally {
+			ini_set( 'error_log', (string) $was );
+			@unlink( $log ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+	}
+
+	/**
+	 * Q3 (human review 0.17.0): the save-and-warn notice names the recovery
+	 * from preflight's helper: the kill switch always, the environment variable
+	 * only when it can work. Its own process, because Two Factor must be absent
+	 * and other tests load a stand-in for it.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_the_unavailable_warning_names_the_recovery(): void {
+		$this->assertFalse( two_factor_available_for_screen() );
+
+		sanitize_settings( [ 'require_2fa' => '1' ] );
+
+		$this->assertCount( 1, $GLOBALS['__settings_errors'] );
+		$this->assertSame(
+			'Two-factor after SSO was saved, but Two Factor is not available on this site, so SSO sign-ins are refused until it is available or this setting is turned off. To recover now: '
+				. \WPVIP\SSO\Preflight\two_factor_recovery_text(),
+			html_entity_decode( $GLOBALS['__settings_errors'][0]['message'] )
+		);
+		$this->assertStringContainsString( 'WPVIP_SSO_KILL_SWITCH', $GLOBALS['__settings_errors'][0]['message'], 'the kill switch always works' );
+		$this->assertStringContainsString( 'set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard', $GLOBALS['__settings_errors'][0]['message'], 'no constant or config value decides here, so the variable works' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_in_the_network_admin_the_queued_notice_carries_the_recovery_too(): void {
+		$GLOBALS['__wp_is_network_admin'] = true;
+
+		sanitize_settings( [ 'require_2fa' => '1' ] );
+
+		$queued = array_values( (array) get_site_transient( \WPVIP\SSO\Admin\network_errors_key() ) );
+
+		$this->assertCount( 1, $queued );
+		$this->assertStringContainsString( 'To recover now: ', $queued[0] );
+		$this->assertStringContainsString( 'WPVIP_SSO_KILL_SWITCH', $queued[0] );
+	}
+
 	// --- Markup ----------------------------------------------------------------
 
 	public function test_the_unlocked_field_is_labeled_and_described(): void {
@@ -250,8 +377,8 @@ class AdminTwoFactorFieldTest extends TestCase {
 		$this->assertStringNotContainsString( 'Locked: managed by', $html );
 		$this->assertStringContainsString( 'id="vip-sso-require-2fa-ignored"><strong>Warning:</strong> VIP_SAML_REQUIRE_2FA is empty or not a recognized value (use true or false) and is ignored. The checkbox above applies.', $html );
 		$this->assertStringContainsString( 'aria-describedby="vip-sso-require-2fa-description vip-sso-require-2fa-ignored vip-sso-require-2fa-status"', $html );
-		$this->assertStringContainsString( 'id="vip-sso-2fa-scope-ignored"><strong>Warning:</strong> VIP_SAML_2FA_SCOPE is not a recognized value and is ignored.', $html );
-		$this->assertStringContainsString( 'id="vip-sso-2fa-unenrolled-ignored"><strong>Warning:</strong> VIP_SAML_2FA_UNENROLLED is not a recognized value and is ignored.', $html );
+		$this->assertStringContainsString( 'id="vip-sso-2fa-scope-ignored"><strong>Warning:</strong> VIP_SAML_2FA_SCOPE is not a recognized value and is ignored. The selection above applies.', $html );
+		$this->assertStringContainsString( 'id="vip-sso-2fa-unenrolled-ignored"><strong>Warning:</strong> VIP_SAML_2FA_UNENROLLED is not a recognized value and is ignored. The selection above applies.', $html );
 
 		foreach ( [ 'ture', 'editors', 'maybe' ] as $value ) {
 			$this->assertStringNotContainsString( $value, $html );

@@ -1046,15 +1046,15 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertIsBool( $status['two_factor_available'] );
 	}
 
+	/**
+	 * Runs whether or not the Two Factor stand-in is loaded: the ability, the
+	 * TwoFactor namespace and preflight all answer from one API list.
+	 */
 	public function test_status_two_factor_availability_follows_the_shared_api_list(): void {
-		if ( function_exists( 'WPVIP\\SSO\\TwoFactor\\available' ) ) {
-			$this->markTestSkipped( 'TwoFactor\available() answers; tests/TwoFactorPreflightTest.php pins it to the same list.' );
-		}
+		$expected = ! \WPVIP\SSO\Preflight\two_factor_api_missing();
 
-		$this->assertSame(
-			! \WPVIP\SSO\Preflight\two_factor_api_missing(),
-			\WPVIP\SSO\Abilities\status()['two_factor_available']
-		);
+		$this->assertSame( $expected, \WPVIP\SSO\TwoFactor\available() );
+		$this->assertSame( $expected, \WPVIP\SSO\Abilities\status()['two_factor_available'] );
 	}
 
 	public function test_status_two_factor_keys_come_from_the_two_factor_functions_when_loaded(): void {

@@ -171,7 +171,8 @@ Each setting has a `VIP_SAML_*` constant, a `WPVIP_SSO_*` VIP Dashboard environm
 - **An existing application password is not affected.** Forced SSO closes application passwords. Without it, review and revoke the ones that exist.
 - **Users who already have a second factor are always challenged**, even with scope `admins`, as they would be on a password sign-in.
 - **Cancelling the challenge does not sign the user out of the identity provider.** Their identity provider session stays.
-- **Site code is trusted.** A callback on `vip_sso_two_factor_accepted_providers` or `vip_sso_two_factor_user_in_scope` can narrow who is protected. The `two_factor` check of `wp vip-sso preflight` lists such callbacks in `detail.site_filters`.
+- **Site code is trusted.** A callback on `vip_sso_two_factor_accepted_providers` or `vip_sso_two_factor_user_in_scope` can narrow who is protected, and so can one on `wpcom_vip_two_factor_enforcement_cap` (who the `admins` scope covers) or on Two Factor's own `two_factor_providers`, `two_factor_providers_for_user` and `two_factor_enabled_providers_for_user` (which factors a user has). The `two_factor` check of `wp vip-sso preflight` lists such callbacks in `detail.site_filters`.
+- **Per-site mode on a network.** A user's second factors are stored once for the whole network. When one site requires two-factor in refuse mode and a sibling site has it off or lets users without a factor sign in to set one up, a factor enrolled on the sibling is held on the strict site too. The strict site stays strict only through the stamp VIP SSO puts on a factor that was enrolled without a code. The `two_factor` preflight check warns about the sibling sites; make every site require it in refuse mode, or use network mode.
 
 ### Check it
 

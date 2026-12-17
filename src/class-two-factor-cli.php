@@ -28,11 +28,35 @@ class Two_Factor_CLI {
 	 * the mode for users without two-factor, whether Two Factor is available,
 	 * and the provider types that count as a factor.
 	 *
+	 * The vip_sso_two_factor_accepted_providers filter decides per user, so
+	 * the types that count for one user are shown with --user: that list is
+	 * the one the challenge accepts, filter applied.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--user=<user>]
+	 * : User ID, email address or login. Shows the provider types that count as a factor for this user, with the vip_sso_two_factor_accepted_providers filter applied.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp vip-sso two-factor status
+	 *     wp vip-sso two-factor status --user=12
+	 *
+	 * @param array $args       Unused.
+	 * @param array $assoc_args Options.
 	 */
-	public function status() {
+	public function status( $args = array(), $assoc_args = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- WP-CLI always passes both.
+		$user = null;
+
+		if ( array_key_exists( 'user', (array) $assoc_args ) ) {
+			$given = $assoc_args['user'];
+			$user  = ( is_string( $given ) || is_int( $given ) ) ? $this->find_user( (string) $given ) : false;
+
+			if ( ! $user ) {
+				WP_CLI::error( 'No user matches that ID, email address or login.' );
+			}
+		}
+
 		$rows = array(
 			array(
 				'key'   => 'require_2fa',
@@ -56,7 +80,7 @@ class Two_Factor_CLI {
 			),
 			array(
 				'key'   => 'provider_types_counted',
-				'value' => $this->counted_provider_types(),
+				'value' => $user ? $this->accepted_provider_types( $user ) : $this->counted_provider_types(),
 			),
 			array(
 				'key'   => 'setup_pass_hours',
@@ -283,6 +307,32 @@ class Two_Factor_CLI {
 		}
 
 		$keys = array_diff( array_map( 'strval', array_keys( (array) \Two_Factor_Core::get_providers() ) ), TwoFactor\EXCLUDED_PROVIDERS );
+
+		$text = $keys ? implode( ', ', $keys ) : 'none';
+
+		// The filter works per user, so this list is the starting point it
+		// receives. Say so, so the operator does not read it as the final answer.
+		if ( has_filter( 'vip_sso_two_factor_accepted_providers' ) ) {
+			$text .= ' (a vip_sso_two_factor_accepted_providers filter is registered and can change this per user; run status --user=<user> for the list that user is held to)';
+		}
+
+		return $text;
+	}
+
+	/**
+	 * The provider types that count as a factor for one user: exactly what the
+	 * challenge accepts, through TwoFactor\accepted_providers(), so the
+	 * vip_sso_two_factor_accepted_providers filter is applied.
+	 *
+	 * @param \WP_User $user The user.
+	 * @return string
+	 */
+	private function accepted_provider_types( $user ) {
+		if ( ! TwoFactor\available() ) {
+			return 'n/a';
+		}
+
+		$keys = TwoFactor\accepted_providers( $user );
 
 		return $keys ? implode( ', ', $keys ) : 'none';
 	}
