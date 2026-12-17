@@ -23,9 +23,13 @@ use function WPVIP\SSO\TwoFactorSetup\consume_pass;
 use function WPVIP\SSO\TwoFactorSetup\grant_pass;
 use function WPVIP\SSO\TwoFactorSetup\guard_profile;
 use function WPVIP\SSO\TwoFactorSetup\guard_rest_user;
+use function WPVIP\SSO\TwoFactorSetup\email_change_attempted;
 use function WPVIP\SSO\TwoFactorSetup\no_application_passwords;
 use function WPVIP\SSO\TwoFactorSetup\pass_active;
 use function WPVIP\SSO\TwoFactorSetup\pass_hours;
+use function WPVIP\SSO\TwoFactorSetup\refuse_pending_email_confirmation;
+use function WPVIP\SSO\TwoFactorSetup\refuse_profile_email_change;
+use function WPVIP\SSO\TwoFactorSetup\refuse_rest_user_change;
 use function WPVIP\SSO\TwoFactorSetup\restrict_setup_caps;
 use function WPVIP\SSO\TwoFactorSetup\revoke_pass;
 use function WPVIP\SSO\TwoFactorSetup\run_pass_operation;
@@ -97,8 +101,12 @@ class TwoFactorSetupTest extends TestCase {
 		@unlink( $this->log_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		unset( $_SERVER['REQUEST_METHOD'], $GLOBALS['vip_sso_2fa_hold'], $GLOBALS['vip_sso_2fa_setup_form'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_sso_cookie_tokens'] );
 		$_POST   = [];
-		$_COOKIE = [];
+		$_GET     = [];
+		$_REQUEST = [];
+		$_COOKIE  = [];
 		$GLOBALS['__wp_session_token'] = '';
+		unset( $GLOBALS['__core_mail_sent'] );
+		email_change_attempted( false );
 	}
 
 	// --- helpers --------------------------------------------------------------
@@ -536,6 +544,173 @@ class TwoFactorSetupTest extends TestCase {
 		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
 		$full = (object) [ 'ID' => self::USER, 'user_pass' => 'new-secret' ];
 		$this->assertSame( $full, guard_rest_user( $full, null ), 'a full session' );
+	}
+
+	// --- Fix batch s8: REST and profile email flows (found by the e2e solo run) ---
+
+	private function rest_request( string $method, string $route, array $params ): object {
+		return new class( $method, $route, $params ) {
+			public function __construct( private string $method, private string $route, private array $params ) {}
+			public function get_method() {
+				return $this->method;
+			}
+			public function get_route() {
+				return $this->route;
+			}
+			public function get_param( $key ) {
+				return $this->params[ $key ] ?? null;
+			}
+		};
+	}
+
+	public function test_rest_refuses_an_email_or_password_change_before_core_runs_403_rest_forbidden(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+		$untouched = new \stdClass();
+
+		foreach ( [ '/wp/v2/users/me', '/wp/v2/users/' . self::USER ] as $route ) {
+			foreach ( [ 'POST', 'PUT', 'PATCH' ] as $method ) {
+				$email = refuse_rest_user_change( $untouched, [], $this->rest_request( $method, $route, [ 'email' => 'other@example.test' ] ) );
+				$this->assertInstanceOf( WP_Error::class, $email, "{$method} {$route} email" );
+				$this->assertSame( 'rest_forbidden', $email->get_error_code() );
+				$this->assertSame( 403, $email->get_error_data()['status'] );
+
+				$password = refuse_rest_user_change( $untouched, [], $this->rest_request( $method, $route, [ 'password' => 'new-secret-value' ] ) );
+				$this->assertInstanceOf( WP_Error::class, $password, "{$method} {$route} password" );
+				$this->assertSame( 'rest_forbidden', $password->get_error_code() );
+			}
+		}
+
+		$log = $this->log_text();
+		$this->assertStringContainsString( '"event":"two_factor_setup_restricted"', $log );
+		$this->assertStringContainsString( '"action":"rest_email"', $log );
+		$this->assertStringContainsString( '"action":"rest_password"', $log );
+		$this->assertStringNotContainsString( 'new-secret-value', $log );
+	}
+
+	public function test_rest_leaves_other_requests_alone(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+		$untouched = new \stdClass();
+
+		$cases = [
+			'a name change'         => [ 'POST', '/wp/v2/users/me', [ 'name' => 'New Name' ] ],
+			'the same email'        => [ 'POST', '/wp/v2/users/me', [ 'email' => 'U10@example.test' ] ],
+			'an empty password'     => [ 'POST', '/wp/v2/users/me', [ 'password' => '' ] ],
+			'a read'                => [ 'GET', '/wp/v2/users/me', [ 'email' => 'other@example.test' ] ],
+			'another user'          => [ 'POST', '/wp/v2/users/99', [ 'email' => 'other@example.test' ] ],
+			'another route'         => [ 'POST', '/wp/v2/posts/5', [ 'email' => 'other@example.test' ] ],
+			'the two-factor routes' => [ 'POST', '/two-factor/1.0/totp', [ 'password' => 'x' ] ],
+		];
+
+		foreach ( $cases as $label => [ $method, $route, $params ] ) {
+			$this->assertSame( $untouched, refuse_rest_user_change( $untouched, [], $this->rest_request( $method, $route, $params ) ), $label );
+		}
+
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->assertSame( $untouched, refuse_rest_user_change( $untouched, [], $this->rest_request( 'POST', '/wp/v2/users/me', [ 'email' => 'other@example.test', 'password' => 'x' ] ) ), 'a full session' );
+	}
+
+	public function test_the_rest_guard_is_hooked_before_core_by_the_real_bootstrap(): void {
+		$this->real_hooks();
+		\WPVIP\SSO\TwoFactorSetup\bootstrap();
+
+		$this->assertArrayHasKey( 0, $GLOBALS['__wp_filters']['rest_request_before_callbacks'], 'priority 0' );
+		$this->assertArrayHasKey( 0, $GLOBALS['__wp_filters']['personal_options_update'], 'priority 0, before core at 10' );
+		$this->assertArrayHasKey( 0, $GLOBALS['__wp_filters']['admin_init'], 'priority 0' );
+	}
+
+	/** Stand-in for core's send_confirmation_on_profile_email() (priority 10 on personal_options_update). */
+	private function core_email_flow(): void {
+		add_action(
+			'personal_options_update',
+			function ( $user_id ) {
+				$current = get_userdata( (int) $user_id );
+
+				if ( $current->user_email !== wp_unslash( $_POST['email'] ) ) {
+					update_user_meta( (int) $user_id, '_new_email', array( 'hash' => 'h', 'newemail' => wp_unslash( $_POST['email'] ) ) );
+					$GLOBALS['__core_mail_sent'][] = wp_unslash( $_POST['email'] );
+					$_POST['email']                = $current->user_email;
+				}
+			},
+			10
+		);
+	}
+
+	public function test_a_setup_session_profile_email_change_stores_no_pending_address_and_sends_no_mail(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+		$this->core_email_flow();
+		add_action( 'personal_options_update', '\\WPVIP\\SSO\\TwoFactorSetup\\refuse_profile_email_change', 0 );
+
+		$_POST['email'] = 'attacker@idp.example';
+		do_action( 'personal_options_update', self::USER );
+
+		$this->assertSame( 'u10@example.test', $_POST['email'], 'the posted address is put back before core reads it' );
+		$this->assertEmpty( get_user_meta( self::USER, '_new_email', true ), 'no _new_email is stored' );
+		$this->assertSame( [], $GLOBALS['__core_mail_sent'] ?? [], 'no confirmation mail' );
+		$this->assertTrue( email_change_attempted() );
+		$this->assertStringContainsString( '"action":"email"', $this->log_text() );
+		$this->assertStringContainsString( '"event":"two_factor_setup_restricted"', $this->log_text() );
+
+		$errors = $this->errors();
+		guard_profile( $errors, true, (object) [ 'ID' => self::USER, 'user_email' => 'u10@example.test' ] );
+		$this->assertSame(
+			[ 'vip_sso_2fa_setup_restricted' => 'The email address cannot be changed in a two-factor setup session. Finish setting up, then sign in again.' ],
+			$errors->added,
+			'the plugin message shows'
+		);
+	}
+
+	public function test_a_full_session_still_gets_cores_pending_email_flow(): void {
+		$this->user( self::USER, [], false );
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->core_email_flow();
+		add_action( 'personal_options_update', '\\WPVIP\\SSO\\TwoFactorSetup\\refuse_profile_email_change', 0 );
+
+		$_POST['email'] = 'new@example.test';
+		do_action( 'personal_options_update', self::USER );
+
+		$this->assertNotEmpty( get_user_meta( self::USER, '_new_email', true ) );
+		$this->assertSame( [ 'new@example.test' ], $GLOBALS['__core_mail_sent'] );
+		$this->assertFalse( email_change_attempted() );
+	}
+
+	public function test_a_setup_session_leaves_an_unchanged_email_post_alone(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+
+		$_POST['email'] = 'u10@example.test';
+		refuse_profile_email_change( self::USER );
+
+		$this->assertFalse( email_change_attempted() );
+		$this->assertStringNotContainsString( 'two_factor_setup_restricted', $this->log_text() );
+	}
+
+	public function test_a_setup_session_cannot_confirm_a_pending_email_change(): void {
+		$this->user( self::USER, [], false );
+		update_user_meta( self::USER, '_new_email', array( 'hash' => 'stale', 'newemail' => 'attacker@idp.example' ) );
+		$this->setup_session();
+
+		$_GET     = [ 'newuseremail' => 'stale' ];
+		$_REQUEST = [ 'newuseremail' => 'stale' ];
+		refuse_pending_email_confirmation();
+
+		$this->assertArrayNotHasKey( 'newuseremail', $_GET, 'core never sees the confirmation hash' );
+		$this->assertArrayNotHasKey( 'newuseremail', $_REQUEST );
+		$this->assertTrue( email_change_attempted() );
+		$this->assertStringContainsString( '"action":"email_confirm"', $this->log_text() );
+	}
+
+	public function test_a_full_session_confirmation_link_is_left_to_core(): void {
+		$this->user( self::USER, [], false );
+		$this->sign_in_as( self::USER, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$_GET = [ 'newuseremail' => 'stale' ];
+		refuse_pending_email_confirmation();
+
+		$this->assertSame( 'stale', $_GET['newuseremail'] );
+		$this->assertFalse( email_change_attempted() );
 	}
 
 	public function test_application_passwords_are_off_for_a_setup_session_only(): void {

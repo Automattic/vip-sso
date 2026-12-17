@@ -58,6 +58,9 @@ function bootstrap() {
 	add_filter( 'map_meta_cap', __NAMESPACE__ . '\\restrict_setup_caps', 0, 4 );
 	add_action( 'user_profile_update_errors', __NAMESPACE__ . '\\guard_profile', 0, 3 );
 	add_filter( 'rest_pre_insert_user', __NAMESPACE__ . '\\guard_rest_user', 10, 2 );
+	add_filter( 'rest_request_before_callbacks', __NAMESPACE__ . '\\refuse_rest_user_change', 0, 3 );
+	add_action( 'admin_init', __NAMESPACE__ . '\\refuse_pending_email_confirmation', 0 );
+	add_action( 'personal_options_update', __NAMESPACE__ . '\\refuse_profile_email_change', 0 );
 	add_filter( 'wp_is_application_passwords_available_for_user', __NAMESPACE__ . '\\no_application_passwords', 10, 2 );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\setup_session_notice' );
 	add_action( 'admin_notices', __NAMESPACE__ . '\\pass_result_notice' );
@@ -220,6 +223,13 @@ function guard_profile( $errors, $update = true, $user = null ) { // phpcs:ignor
 		return;
 	}
 
+	// The posted email was already neutralized and audited before core stored it (refuse_profile_email_change()).
+	if ( email_change_attempted() ) {
+		$errors->add( 'vip_sso_2fa_setup_restricted', restricted_message( 'email' ) );
+
+		return;
+	}
+
 	$change = restricted_change( $user );
 
 	if ( null === $change ) {
@@ -228,6 +238,85 @@ function guard_profile( $errors, $update = true, $user = null ) { // phpcs:ignor
 
 	$errors->add( 'vip_sso_2fa_setup_restricted', restricted_message( $change ) );
 	note_restricted( $change );
+}
+
+/**
+ * Whether this request tried an email change that was refused before core
+ * could act on it. Set by refuse_profile_email_change() and
+ * refuse_pending_email_confirmation(); read by guard_profile() and the notice.
+ *
+ * @param bool|null $set True to record an attempt, false to clear, null to read.
+ * @return bool
+ */
+function email_change_attempted( $set = null ) {
+	static $attempted = false;
+
+	if ( null !== $set ) {
+		$attempted = (bool) $set;
+	}
+
+	return $attempted;
+}
+
+/**
+ * Action callback for `personal_options_update` at priority 0, ahead of core's
+ * send_confirmation_on_profile_email() (priority 10): under a setup session a
+ * posted email other than the account's own is put back to the account's own
+ * before core can park it as `_new_email` and mail a confirmation link to the
+ * new address. Whoever holds the identity provider account controls that
+ * address, so the pending change would be an email change (D10). The refusal
+ * message then shows through user_profile_update_errors (guard_profile()).
+ *
+ * @param int $user_id The user being saved.
+ */
+function refuse_profile_email_change( $user_id = 0 ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes the user ID.
+	if ( ! TwoFactor\is_setup_session() || ! isset( $_POST['email'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- core verified the nonce before this action; this only withholds a value.
+		return;
+	}
+
+	$current = get_userdata( (int) get_current_user_id() );
+
+	if ( ! $current ) {
+		return;
+	}
+
+	// Core compares the unslashed string as is; so does this, so any difference is caught.
+	$posted = (string) wp_unslash( $_POST['email'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared, never stored.
+
+	if ( (string) $current->user_email === $posted ) {
+		return;
+	}
+
+	$_POST['email'] = wp_slash( (string) $current->user_email ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- see above.
+
+	email_change_attempted( true );
+	note_restricted( 'email' );
+}
+
+/**
+ * Action callback for `admin_init` at priority 0: core confirms a pending
+ * email change from `?newuseremail=<hash>` on the profile screen. A setup
+ * session never confirms one, however it got there (a link mailed to the new
+ * address before the session, or a stale `_new_email`).
+ */
+function refuse_pending_email_confirmation() {
+	if ( ! isset( $_GET['newuseremail'] ) || ! TwoFactor\is_setup_session() ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- withholding a value, not acting on it.
+		return;
+	}
+
+	unset( $_GET['newuseremail'], $_REQUEST['newuseremail'] );
+
+	email_change_attempted( true );
+	note_restricted( 'email_confirm' );
+	add_action( 'admin_notices', __NAMESPACE__ . '\\email_refused_notice' );
+}
+
+/**
+ * Action callback for `admin_notices`: the refusal message for a refused
+ * confirmation link.
+ */
+function email_refused_notice() {
+	printf( '<div class="notice notice-error"><p>%s</p></div>', esc_html( restricted_message( 'email' ) ) );
 }
 
 /**
@@ -246,6 +335,61 @@ function guard_rest_user( $prepared, $request = null ) { // phpcs:ignore Generic
 
 	if ( null === $change ) {
 		return $prepared;
+	}
+
+	note_restricted( 'rest_' . $change );
+
+	return new \WP_Error( 'rest_forbidden', restricted_message( $change ), array( 'status' => 403 ) );
+}
+
+/**
+ * Filter callback for `rest_request_before_callbacks` at priority 0: under a
+ * setup session, a write to the user's own record (`/wp/v2/users/me` or
+ * `/wp/v2/users/<own id>`) that carries a new password or another email
+ * address is answered 403 `rest_forbidden` before core's callback runs. The
+ * `rest_pre_insert_user` guard cannot do this alone: core's update_item()
+ * never checks the WP_Error that filter returns.
+ *
+ * @param \WP_REST_Response|\WP_HTTP_Response|\WP_Error|mixed $response Result so far.
+ * @param array                                              $handler  Matched handler.
+ * @param \WP_REST_Request                                   $request  The request.
+ * @return mixed
+ */
+function refuse_rest_user_change( $response, $handler = array(), $request = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- hook callback: WordPress passes all three.
+	if ( ! is_object( $request ) || ! TwoFactor\is_setup_session() ) {
+		return $response;
+	}
+
+	if ( ! in_array( strtoupper( (string) $request->get_method() ), array( 'POST', 'PUT', 'PATCH' ), true ) ) {
+		return $response;
+	}
+
+	$own = (int) get_current_user_id();
+
+	if ( ! preg_match( '#^/wp/v2/users/(me|\d+)/?$#', (string) $request->get_route(), $match ) ) {
+		return $response;
+	}
+
+	if ( 'me' !== $match[1] && (int) $match[1] !== $own ) {
+		return $response;
+	}
+
+	$prepared = new \stdClass();
+	$password = $request->get_param( 'password' );
+	$email    = $request->get_param( 'email' );
+
+	if ( is_string( $password ) && '' !== $password ) {
+		$prepared->user_pass = $password;
+	}
+
+	if ( is_string( $email ) ) {
+		$prepared->user_email = $email;
+	}
+
+	$change = restricted_change( $prepared );
+
+	if ( null === $change ) {
+		return $response;
 	}
 
 	note_restricted( 'rest_' . $change );

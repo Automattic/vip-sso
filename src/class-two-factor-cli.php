@@ -191,6 +191,8 @@ class Two_Factor_CLI {
 	 *     wp vip-sso two-factor allow-setup 12
 	 *     wp vip-sso two-factor allow-setup 12 --hours=24
 	 *
+	 * @subcommand allow-setup
+	 *
 	 * @param array $args       Positional arguments: the user.
 	 * @param array $assoc_args Options.
 	 */
@@ -246,6 +248,8 @@ class Two_Factor_CLI {
 	 * ## EXAMPLES
 	 *
 	 *     wp vip-sso two-factor revoke-setup 12
+	 *
+	 * @subcommand revoke-setup
 	 *
 	 * @param array $args Positional arguments: the user.
 	 */
