@@ -1692,7 +1692,7 @@ function field_two_factor() {
 		in_array( $scope, $scopes, true ) ? $scope : 'all',
 		$scope_locked,
 		'VIP_SAML_2FA_SCOPE',
-		two_factor_choice_ignored( 'VIP_SAML_2FA_SCOPE', $scopes ) ? __( 'Everyone who signs in with SSO applies.', 'vip-sso' ) : ''
+		two_factor_choice_ignored( 'VIP_SAML_2FA_SCOPE', $scopes ) ? __( 'The selection above applies.', 'vip-sso' ) : ''
 	);
 
 	two_factor_radios(
@@ -1707,7 +1707,7 @@ function field_two_factor() {
 		in_array( $mode, $modes, true ) ? $mode : 'refuse',
 		$mode_locked,
 		'VIP_SAML_2FA_UNENROLLED',
-		two_factor_choice_ignored( 'VIP_SAML_2FA_UNENROLLED', $modes ) ? __( 'Refuse sign-in applies.', 'vip-sso' ) : ''
+		two_factor_choice_ignored( 'VIP_SAML_2FA_UNENROLLED', $modes ) ? __( 'The selection above applies.', 'vip-sso' ) : ''
 	);
 }
 
@@ -1917,7 +1917,11 @@ function sanitize_settings( $input ) {
 	if ( ! empty( $clean['require_2fa'] ) && ! is_field_locked( 'require_2fa' ) && ! two_factor_available_for_screen() ) {
 		report_setting_error(
 			'vip_sso_two_factor_unavailable',
-			__( 'Two-factor after SSO was saved, but Two Factor is not available on this site, so SSO sign-ins are refused until it is available or this setting is turned off.', 'vip-sso' )
+			sprintf(
+				/* translators: %s: the recovery steps, a sentence fragment that starts with a verb */
+				__( 'Two-factor after SSO was saved, but Two Factor is not available on this site, so SSO sign-ins are refused until it is available or this setting is turned off. To recover now: %s', 'vip-sso' ),
+				\WPVIP\SSO\Preflight\two_factor_recovery_text()
+			)
 		);
 	}
 
