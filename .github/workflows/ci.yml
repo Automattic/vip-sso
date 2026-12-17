@@ -112,6 +112,9 @@ jobs:
           path: tests/e2e/.vip-mu-plugins
           key: vip-mu-plugins-${{ hashFiles('tests/e2e/run.sh') }}
 
+      - name: Pull the pinned Shibboleth IdP image (run.sh's one network step)
+        run: bash tests/e2e/shibboleth/pull.sh
+
       - name: Run e2e suite (brings up Keycloak + WordPress itself)
         run: bash tests/e2e/run.sh
         env:
