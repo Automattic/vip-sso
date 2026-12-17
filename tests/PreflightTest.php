@@ -4186,6 +4186,15 @@ class PreflightTest extends TestCase {
 	public function test_a_healthy_report_is_byte_identical_to_the_one_before_the_refactors(): void {
 		$golden = $this->golden_report();
 
+		// Added idps, idp_credentials and idp_roles (0.18.0, multiple identity
+		// providers). With no additional identity provider each is a skipped
+		// row; take them out, with the skips they added to the summary, so the
+		// rest of the report is still held to the 7e05ba2 bytes.
+		foreach ( [ 'idps', 'idp_credentials', 'idp_roles' ] as $idp_check ) {
+			$taken = $this->take_check( $golden, $idp_check );
+			$this->assertSame( 'skip', $taken['check']['status'], "{$idp_check} skips on a single-IdP site" );
+		}
+
 		// Added crypto_posture after the fixture was captured
 		// (Chris's ruling, option a): take it out, with the pass it added to
 		// the summary, so the other fourteen checks are still held to the
@@ -5000,7 +5009,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 19, CHECK_IDS );
+		$this->assertCount( 22, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {

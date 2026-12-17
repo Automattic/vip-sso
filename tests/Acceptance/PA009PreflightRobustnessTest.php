@@ -684,6 +684,17 @@ class PA009PreflightRobustnessTest extends TestCase {
 			array_splice( $report['checks'], $index, 1 );
 		}
 
+		// The three identity provider checks (0.18.0) are skipped rows on a
+		// single-IdP site: set aside the same way, asserted on their own.
+		foreach ( [ 'idps', 'idp_credentials', 'idp_roles' ] as $idp_check ) {
+			$index = array_search( $idp_check, array_column( $report['checks'], 'id' ), true );
+			if ( false !== $index ) {
+				$this->assertSame( 'skip', $report['checks'][ $index ]['status'], "{$idp_check} skips on a single-IdP site" );
+				$report['summary']['skip']--;
+				array_splice( $report['checks'], $index, 1 );
+			}
+		}
+
 		// Likewise jetpack_sso.
 		$index = array_search( 'jetpack_sso', array_column( $report['checks'], 'id' ), true );
 		if ( false !== $index ) {

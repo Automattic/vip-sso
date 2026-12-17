@@ -142,7 +142,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const CHECK_IDS = [
 		'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints',
 		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor',
-		'dashboard_sync_removed', 'identity_binding', 'replay_store', 'back_channel_logout',
+		'idps', 'idp_credentials', 'idp_roles', 'dashboard_sync_removed', 'identity_binding', 'replay_store', 'back_channel_logout',
 	];
 
 	/** The JSON report: the one output line that is a JSON object. */
