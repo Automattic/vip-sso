@@ -1564,9 +1564,7 @@ function field_vip_support() {
  * @return bool
  */
 function two_factor_available_for_screen() {
-	$answer = 'WPVIP\\SSO\\TwoFactor\\available';
-
-	return function_exists( $answer ) ? (bool) $answer() : class_exists( 'Two_Factor_Core', false );
+	return (bool) \WPVIP\SSO\TwoFactor\available();
 }
 
 /**

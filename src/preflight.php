@@ -3523,12 +3523,6 @@ function check_vip_support() {
  */
 const TWO_FACTOR_CLASS = 'Two_Factor_Core';
 
-const TWO_FACTOR_API_METHODS = array(
-	'get_available_providers_for_user',
-	'get_provider_for_user',
-	'process_provider',
-	'maybe_show_last_login_failure_notice',
-);
 
 /** Filters of the two-factor step that site code can use to change who is challenged; the check lists their callbacks. */
 const TWO_FACTOR_SITE_FILTERS = array( 'vip_sso_two_factor_accepted_providers', 'vip_sso_two_factor_user_in_scope' );
@@ -3546,7 +3540,8 @@ function two_factor_api_missing() {
 
 	$missing = array();
 
-	foreach ( TWO_FACTOR_API_METHODS as $method ) {
+	// One list with TwoFactor\available(); read at call time (autoload order loads this file first).
+	foreach ( \WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS as $method ) {
 		if ( ! is_callable( array( TWO_FACTOR_CLASS, $method ) ) ) {
 			$missing[] = TWO_FACTOR_CLASS . '::' . $method;
 		}

@@ -3320,7 +3320,7 @@ class PreflightTest extends TestCase {
 		$this->assertSame( 'Two_Factor_Core', \WPVIP\SSO\Preflight\TWO_FACTOR_CLASS );
 		$this->assertSame(
 			[ 'get_available_providers_for_user', 'get_provider_for_user', 'process_provider', 'maybe_show_last_login_failure_notice' ],
-			\WPVIP\SSO\Preflight\TWO_FACTOR_API_METHODS
+			\WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS
 		);
 	}
 
