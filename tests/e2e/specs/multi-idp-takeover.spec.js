@@ -1,6 +1,6 @@
 // @ts-check
 const { test, expect } = require( '@playwright/test' );
-const { wp } = require( './helpers' );
+const { wp, wpResult } = require( './helpers' );
 const {
 	BASE, CLI, REALM_A, REALM_B, ENTITY_A, ENTITY_B, B_DOMAIN, A_DOMAIN, IDP_META, NAMES, HAS,
 	ensureClient, removeClient, createKcUser, removeKcUser, entryB, setIdps, clearIdps,
@@ -153,6 +153,15 @@ test.describe( 'Multi-IdP: no IdP takes over another IdP\'s accounts', () => {
 			await ctxA.close();
 			await ctxB.close();
 		}
+	} );
+
+	test( 'bind names its IdP by key: an unknown key is refused with the list of keys', async () => {
+		test.skip( ! HAS.bindIdp, 'the CLI bind --idp (PA-215) is not in src/ yet' );
+		const r = wpResult( CLI, `vip-sso bind ${ idA } --next-sign-in --idp=no-such-idp` );
+
+		expect( r.code, 'a non-zero exit' ).not.toBe( 0 );
+		expect( r.out ).toContain( 'Invalid --idp. Use one of: primary, brand-b.' );
+		expect( userMeta( idA, '_vip_saml_bind_next_idp' ), 'no approval was written' ).toBe( '' );
 	} );
 
 	test( 'bind --next-sign-in --idp=brand-b moves the account, and B completes it', async ( { browser } ) => {

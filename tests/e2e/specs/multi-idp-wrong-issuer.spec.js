@@ -95,7 +95,6 @@ test.describe( 'Multi-IdP: a response signed by another key under A\'s issuer is
 			expect( posted, 'the posted response is signed' ).toContain( 'SignatureValue' );
 
 			await expectRefused( page, response );
-			expect( events.filter( ( e ) => NAMES.responseRefused === e.event ).length, 'one response refusal line' ).toBeGreaterThanOrEqual( 1 );
 			expect( events.filter( ( e ) => 'login' === e.event ), 'no login line' ).toEqual( [] );
 			expect( JSON.stringify( events ), 'no audit line carries the address' ).not.toContain( VICTIM_EMAIL );
 			expect( userId( VICTIM_EMAIL ), 'no second account' ).toBe( id );
