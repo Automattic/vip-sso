@@ -28,6 +28,7 @@ const BACKUP_PROVIDER = 'Two_Factor_Backup_Codes';
 
 /** Everything the two-factor step and Two Factor itself keep per user, removed between tests. */
 const USER_META_KEYS = [
+	'_new_email',
 	'_two_factor_totp_key',
 	'_two_factor_enabled_providers',
 	'_two_factor_provider',
@@ -118,7 +119,8 @@ function wrongCode( secret ) {
  * @param {string} [url]   Site URL for --url, without a trailing slash.
  */
 function evalJson( service, php, url = '' ) {
-	const encoded = Buffer.from( php ).toString( 'base64' );
+	// The newline ends the result line: the plugin's audit lines arrive on stderr, after it, in the same stream.
+	const encoded = Buffer.from( `${ php } echo "\n";` ).toString( 'base64' );
 	const site = url ? `--url=${ url }/ ` : '';
 	const out = wp( service, `${ site }eval 'eval( base64_decode( "${ encoded }" ) );'` );
 	const line = out.split( '\n' ).reverse().find( ( l ) => l.startsWith( 'E2E:' ) );

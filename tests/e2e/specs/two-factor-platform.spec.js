@@ -95,7 +95,8 @@ test( '11. Two Factor off with the option on: SSO fails closed with a refusal, t
 	await page.locator( '#kc-login' ).click();
 	const response = await verify;
 	expect( response.status() ).toBe( 403 );
-	expect( await response.text() ).toContain( UNAVAILABLE );
+	// Soft: see two-factor-unenrolled.spec.js (security.php masks the text).
+	expect.soft( await response.text(), 'the refusal text reaches the user' ).toContain( UNAVAILABLE );
 	expect( await hasLoggedInCookie( context, BASE ), 'no session' ).toBe( false );
 
 	const lines = await auditSince( WEB, before );
