@@ -72,6 +72,32 @@ For the other settings an unrecognized value changes nothing about what the site
 
 On a multisite in per-site mode (`VIP_SAML_NETWORK_MODE` set to `false`), only a user with `manage_network_options` can change these values, the **First name attribute** and **Last name attribute** fields, and the **SSO IdP Metadata** field on the settings screen. The **SSO Base URL** field is limited the same way. Constants, `VIP_SSO_CONFIG`, environment variables, and WP-CLI are not restricted. Read more in [Identity provider trust in per-site mode](multisite.md#identity-provider-trust-in-per-site-mode).
 
+## Additional identity providers
+
+Since 0.18.0, a site can trust up to 9 additional identity providers next to the primary one that the settings above describe. Read [Use more than one identity provider](multiple-idps.md).
+
+| Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |
+|---|---|---|---|---|
+| `VIP_SAML_IDPS` | `idps` | JSON string or PHP array | None | The whole list of additional identity providers, as a list of entries ([fields of an entry](multiple-idps.md#fields-of-an-entry)). Up to 262,144 bytes and 50 entries. When it is set, even to an empty list or to a value that cannot be read, it is the whole list: it is never merged with the stored option and the **SSO identity providers** screen is read-only. Also read from the `WPVIP_SSO_IDPS` VIP Dashboard environment variable and from an environment variable named `VIP_SAML_IDPS`. Never read from a `vip_simple_saml_config_source` filter. |
+| `VIP_SAML_IDP_LABEL` | `idp_label` | String | The `wpsimplesaml_log_in_text` value, `SSO Login` | The label of the primary identity provider on the login screen and the chooser. Read only when an additional identity provider exists. There is no settings-screen field for it. |
+| `VIP_SAML_IDP_EMAIL_DOMAINS` | `idp_email_domains` | Domains, separated by commas or spaces, or an array | `*` | The email domains the primary identity provider serves. `*` means every domain that no additional identity provider lists, and a response with no email address. Read only when an additional identity provider exists. There is no settings-screen field for it. A value that is not a valid list of host names (up to 50) is not used. |
+
+With no `VIP_SAML_IDPS` value, the list is the option `vip_sso_idps`, which the **SSO identity providers** screen writes: a network option in network mode, a site option otherwise, not autoloaded, with the shape `{"version":1,"idps":[...]}`.
+
+| Limit | Value |
+|---|---|
+| Additional identity providers loaded | 9 |
+| Entries in a list set in code | 50 |
+| Size of a list set in code | 262,144 bytes |
+| Label | 64 characters |
+| Email domains for one identity provider | 50 |
+| Sites for one identity provider | 1,000 |
+| Entries in a role map or attribute map | 500 |
+
+An entry that is not valid, or that conflicts with another, is not loaded and writes `config_value_ignored` with a `reason`: `key_duplicate`, `entity_id_duplicate`, `domain_overlap`, `binding_off`, `cap`, or the field that failed (`shape`, `key`, `label`, `entity_id`, `sso_url`, `slo_url`, `certs`, `domains`, `sites`, `field`, `map`). When two entries conflict, both are skipped.
+
+For an additional identity provider, these settings come from its own entry and never fall back to the primary's: `VIP_SAML_IDP_ENTITY_ID`, `VIP_SAML_IDP_SSO_URL`, `VIP_SAML_IDP_CERT`, `VIP_SAML_IDP_CERT_NEW`, `VIP_SAML_IDP_SLO_URL`, `VIP_SAML_NAMEID_FORMAT`, `VIP_SAML_REQUESTED_AUTHN_CONTEXT`, `VIP_SAML_ATTRIBUTE_MAP`, `VIP_SAML_SUBJECT_ATTRIBUTE`, `VIP_SAML_ROLE_ATTRIBUTE` and `VIP_SAML_ROLE_MAP`. Every other setting is shared by all identity providers: the kill switch, forced SSO, VIP Support access, the SP keys, the signature and encryption settings and escape hatches, the start gates, `VIP_SAML_IDENTITY_BINDING` (while it is `off`, no additional identity provider loads), `VIP_SAML_MANAGE_ROLES` and `VIP_SAML_DEFAULT_ROLE` (without Super Admin for an additional identity provider).
+
 ## Service provider
 
 | Constant | `VIP_SSO_CONFIG` key | Format | Default | Description |

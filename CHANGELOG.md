@@ -1,5 +1,52 @@
 # Changelog
 
+## Unreleased
+
+VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. The two-factor entry from the parallel 0.17.0 work merges into this section at release.
+
+Release size: TODO(SecUnit) fill from the release tickets (about 2,000 lines of product code, accepted as decision D18).
+
+**Red-team gate.** TODO(SecUnit) record the 0.18.0 red-team result and the audited head here before release.
+
+**Security review.** The new controls and accepted risks are in [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md), under "Multiple identity providers (0.18.0)", and the design is in [docs/DESIGN.md](docs/DESIGN.md).
+
+### Security
+
+- **One identity provider judges each response, and it is chosen before anything else is read.** A response is matched to an identity provider by its one `Issuer`, byte for byte against the configured entity IDs, and verified with that identity provider's certificates only. An `Issuer` that no loaded identity provider owns is refused as `sign_in_response_refused` with the reason `idp_unknown`, and no certificate is tried. The entity ID, sign-in and sign-out URLs, certificates, NameID format, authentication context, attribute and subject maps and role settings of an additional identity provider never fall back to the primary's.
+- **An identity provider can only sign in the domains it serves.** With 2 or more identity providers loaded, a sign-in whose email domain, or whose matched account's email domain, is not one of the verifying identity provider's domains is refused as `identity_refused` with the reason `idp_domain`. The primary serves `*`, every domain no additional identity provider lists.
+- **Accounts are bound to the identity provider that verified them.** The binding records the identity provider, a sign-in matches only under it, a binding with none recorded counts as the primary's, and an ID that an additional identity provider chose is claimed under its entity ID in the replay table. An account moves only by an operator: `wp vip-sso bind <user> --replace --next-sign-in --idp=<key>`.
+- **A start at one identity provider cannot be finished by another.** The sign-in start record carries a tag of the identity provider, and a response from a different one is refused as `unbound_request`.
+- **Conflicting entries are all skipped.** Two entries that share a key, an entity ID (the primary's included) or an email domain both stay unloaded, so nobody wins the other's accounts. While `VIP_SAML_IDENTITY_BINDING` is `off`, no additional identity provider loads.
+- **An additional identity provider cannot grant Super Admin through the default role.** The `superadmin` keyword is removed from `VIP_SAML_DEFAULT_ROLE` for it, at any depth, and an identity provider with no role map gives the default role only.
+- **Sessions of a removed identity provider end on forced sites.** On a site that forces SSO, a session that began at an identity provider that is no longer loaded is refused, with `session_refused` and the reason `idp_not_loaded`. Other sites keep it. The kill switch turns the refusal off with the rest of SSO.
+- **The list is protected like the primary identity provider.** The screen needs `manage_network_options` on a multisite, checks the capability before the nonce, and each action has its own nonce. In per-site mode the option `vip_sso_idps` is covered by the same guard as the other identity provider settings (`idp_trust_change_refused`). A list set in code is the whole list, is never merged with the option, and is never read from a `vip_simple_saml_config_source` filter. Text that holds a private key is refused and never stored.
+
+### Added
+
+- **Additional identity providers.** `VIP_SAML_IDPS` (also the `idps` key of `VIP_SSO_CONFIG`, the `WPVIP_SSO_IDPS` Dashboard variable and an environment variable) sets the list as JSON or a PHP array, and the **SSO identity providers** screen (Settings, or Network Admin > Settings in network mode) edits the stored list in the option `vip_sso_idps`. Limits: 9 additional identity providers, 50 entries and 262,144 bytes in a list set in code, 64 characters in a label, 50 domains, 1,000 sites and 500 map entries. Read [Use more than one identity provider](docs/guides/multiple-idps.md).
+- **Per-identity-provider email domains and role maps.** Each entry lists the domains it serves and has its own group attribute, role map, attribute map, NameID format, authentication context and subject attribute. `VIP_SAML_IDP_LABEL` and `VIP_SAML_IDP_EMAIL_DOMAINS` set the primary's label and domains, which default to the `wpsimplesaml_log_in_text` value and `*`.
+- **A chooser and a start argument.** The login screen shows one **Sign in with** button for each offered identity provider, `/sso/login/` with no choice goes to `wp-login.php?action=vip-sso-choose`, and `?vip_sso_idp=<key>` starts a sign-in at one. A site with one offered identity provider looks and works as before.
+- **Hooks.** The filters `vip_sso_offered_idps` and `vip_sso_sign_in_idp`, and the action `vip_sso_idp_choice_needed`, the first action VIP SSO adds. Read [hooks](docs/guides/hooks.md).
+- **Network and per-site mode.** In network mode an entry's `sites` list says where it is offered, and the primary is offered everywhere. In per-site mode each site has its own list and `sites` is ignored.
+- **WP-CLI.** `wp vip-sso idp list`, `bind --idp=<key>` and `bindings --idp=<key>`.
+- **Preflight checks and ability fields.** The checks `idps`, `idp_credentials` and `idp_roles` (22 checks in all), the `idp_unloaded_count` detail and warning in `identity_binding`, and the `idps` and `idps_rejected` fields of the `vip-sso/status` ability.
+- **Audit lines.** `sign_in_start_refused` (`idp_unknown`, `idp_not_offered`), `idp_list_changed` and `idp_list_change_refused`, the reasons `idp_unknown`, `idp_domain` and `idp_not_loaded` on existing lines, and an `idp` field on the sign-in lines once more than one identity provider is loaded. Read [audit log](docs/guides/audit-log.md).
+
+### Changed
+
+- A sign-in that began at an additional identity provider ends on the site when the person signs out. Single logout works with the primary identity provider only, and `/sso/sls` always answers as the primary.
+- A multi-identity-provider session goes through the same two-factor challenge as any other SSO session.
+- `docs/guides/hooks.md` no longer says VIP SSO adds no actions.
+
+### Docs
+
+- New guide: [Use more than one identity provider](docs/guides/multiple-idps.md). Updated: the settings, configuration reference, WP-CLI, status ability, audit log, hooks, troubleshooting and sign-in guides, the guide index, `docs/DESIGN.md` and `docs/SECURITY-REVIEW.md`.
+
+### Known issues
+
+- The 0.18.0 red-team findings, if any, are listed here at release. TODO(SecUnit)
+- Sign-out from an additional identity provider does not end that identity provider's own session.
+
 ## 0.16.0 - 2026-12-16
 
 VIP SSO can now be turned on and configured from the VIP Dashboard, through the VIP Platform's generic integration loader. No change to sign-in behavior.

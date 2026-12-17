@@ -4,6 +4,7 @@ This guide has moved to the pages for administrators in [docs/guides/](guides/RE
 
 - [Configure the identity provider](guides/configure-identity-provider.md)
 - [VIP SSO settings](guides/settings.md)
+- [Use more than one identity provider](guides/multiple-idps.md)
 - [Map identity provider groups to roles](guides/role-mapping.md)
 - [VIP SSO on multisite](guides/multisite.md)
 - [Force SSO](guides/force-sso.md)

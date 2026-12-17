@@ -1,6 +1,6 @@
 # VIP SSO hooks reference
 
-VIP SSO adds a small set of WordPress filters for developers, and it keeps most of the hooks of the bundled WP Simple SAML plugin working. This page lists both: every filter VIP SSO adds, with its signature, default, and security notes, and every WP Simple SAML hook, with how VIP SSO treats it and what to use instead.
+VIP SSO adds a small set of WordPress filters and one action for developers, and it keeps most of the hooks of the bundled WP Simple SAML plugin working. This page lists both: every filter and action VIP SSO adds, with its signature, default, and security notes, and every WP Simple SAML hook, with how VIP SSO treats it and what to use instead.
 
 > **Prerequisites**
 > - The code examples on this page go in a file in the [`client-mu-plugins/` directory](https://docs.wpvip.com/wordpress-skeleton/client-mu-plugins-directory/), or in a plugin.
@@ -9,14 +9,14 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 ## Limitations
 
 - Most settings need no code. Use the [settings screen](settings.md), the [configuration constants](configuration-reference.md), or `VIP_SSO_CONFIG` first, and a hook only for what they do not cover. A constant, `VIP_SSO_CONFIG` key, or environment variable is applied by VIP SSO itself, so it is easier to review than a hook. Pinning a value makes VIP SSO read it before the settings screen and before a `vip_simple_saml_config_source` filter. It does not stop code that runs later from filtering the result: for example, a `wpsimplesaml_force` callback above priority 20, a `wpsimplesaml_config` callback above priority 20, and a `vip_simple_saml_settings` callback can still change what VIP SSO uses. Each filter below says what it can change.
-- VIP SSO adds filters only. It adds no actions.
+- VIP SSO adds filters, and since 0.18.0 one action: [`vip_sso_idp_choice_needed`](#vip_sso_idp_choice_needed). It is a notification that lets the chooser page take a sign-in start, and it changes no decision.
 - Register every hook on this page from a client-mu-plugin or a plugin, not from a theme. Some of them are read before themes load. For example, Jetpack checks the signature of a request at `plugins_loaded` priority 2, and a callback that a theme adds on `after_setup_theme` or later is too late for it. The page for [forced SSO](force-sso.md#jetpack-connection-requests) describes the same rule.
 - The [kill switch](kill-switch.md) refuses every `/sso/` request before any of the sign-in hooks run, so none of them can bring SSO back while it is on.
 - This page covers the hooks of WP Simple SAML version 0.5.5, the version VIP SSO bundles. The WP Simple SAML [Hooks wiki](https://github.com/humanmade/wp-simple-saml/wiki/Hooks) can describe other versions.
 
 ## Hooks that VIP SSO adds
 
-| Filter | Purpose | Related |
+| Hook | Purpose | Related |
 |---|---|---|
 | [`vip_simple_saml_settings`](#vip_simple_saml_settings) | Change the final php-saml settings array. | [Configuration reference](configuration-reference.md#customize-the-final-saml-settings) |
 | [`vip_simple_saml_config_source`](#vip_simple_saml_config_source) | Supply a setting from a source other than a constant or environment variable. | [Configuration reference](configuration-reference.md) |
@@ -32,6 +32,9 @@ VIP SSO adds a small set of WordPress filters for developers, and it keeps most 
 | [`vip_sso_sign_in_start_client_budget`](#vip_sso_sign_in_start_client_budget) | Change the per-client sign-in start budget (120 a minute). | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 | [`vip_sso_sign_in_start_client_key`](#vip_sso_sign_in_start_client_key) | Key the per-client sign-in start budget on something other than `REMOTE_ADDR`. | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
 | [`vip_sso_reuse_sign_in_start`](#vip_sso_reuse_sign_in_start) | Turn on sending an outstanding sign-in request again on a second click (off by default since 0.15.0). | [Configure the identity provider](configure-identity-provider.md#refuse-sign-in-responses-the-site-did-not-ask-for) |
+| [`vip_sso_offered_idps`](#vip_sso_offered_idps) | Remove identity providers from the ones a site offers (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#which-idps-a-site-offers) |
+| [`vip_sso_sign_in_idp`](#vip_sso_sign_in_idp) | Choose the identity provider for a sign-in start that names none (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#the-vip_sso_sign_in_idp-filter) |
+| [`vip_sso_idp_choice_needed`](#vip_sso_idp_choice_needed) | Action: a sign-in start named no identity provider and nothing chose one (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#the-login-screen-and-the-chooser) |
 
 ### vip_simple_saml_settings
 
@@ -280,6 +283,41 @@ apply_filters( 'vip_sso_login_button_classes', string[] $classes ): string[]
 - **When it runs:** when the login screen renders the SSO login button. Each class is passed through `sanitize_html_class()`.
 - **Example:** see [Change the button classes](login-button.md#change-the-button-classes).
 - **Security notes:** none. The filter changes only the classes of the button.
+
+### vip_sso_offered_idps
+
+```php
+apply_filters( 'vip_sso_offered_idps', string[] $keys, int $site_id ): string[]
+```
+
+- **Default:** the keys of every loaded identity provider that the site offers: the primary, and each additional one that is enabled and, in network mode, lists the site or lists no sites.
+- **When it runs:** whenever VIP SSO decides which identity providers a site offers: the login screen buttons, the chooser, the start of a sign-in and the `wp vip-sso idp list` output.
+- **Parameters:** `$keys` (string[]) are the offered keys, and `$site_id` (int) is the site being decided.
+- **Example:** `add_filter( 'vip_sso_offered_idps', fn( array $keys, int $site_id ): array => 12 === $site_id ? array_values( array_diff( $keys, array( 'partner' ) ) ) : $keys, 10, 2 );`
+- **Security notes:** the filter can only remove keys. A key that it adds, or that is not a loaded identity provider, is dropped, and a return value that is not an array leaves the list as it was. It does not change which identity providers can verify a response: a response from an identity provider that is loaded is judged by that identity provider's own certificates whether or not the site offers it. Offering is not a session boundary. Roles are.
+
+### vip_sso_sign_in_idp
+
+```php
+apply_filters( 'vip_sso_sign_in_idp', string $key, string[] $offered, string $redirect ): string
+```
+
+- **Default:** an empty string, which shows the chooser.
+- **When it runs:** at the start of a sign-in that names no identity provider with the `vip_sso_idp` argument, on a site that offers more than one. It does not run when one is offered, or when the request names one.
+- **Parameters:** `$key` (string) is the empty default, `$offered` (string[]) are the offered keys, and `$redirect` (string) is where the person lands after the sign-in.
+- **Example:** `add_filter( 'vip_sso_sign_in_idp', fn( string $key, array $offered, string $redirect ): string => in_array( 'partner', $offered, true ) && str_contains( $redirect, '/partners/' ) ? 'partner' : $key, 10, 3 );` sends a sign-in that is headed to a partners page straight to the identity provider with the key `partner`.
+- **Security notes:** return one of `$offered` to choose it, or an empty string. Any other value is ignored and the chooser shows. The choice only decides where the sign-in starts. The response is still verified by the identity provider whose entity ID is the response's `Issuer`, and an account from a domain that identity provider does not serve is refused. The login screen still lists every offered identity provider, whatever this filter returns. Treat the choice as a convenience for the visitor, never as a security decision.
+
+### vip_sso_idp_choice_needed
+
+```php
+do_action( 'vip_sso_idp_choice_needed', string $redirect )
+```
+
+- **Default:** VIP SSO hooks its own chooser redirect here.
+- **When it runs:** since 0.18.0, at a sign-in start that names no identity provider, on a site that offers more than one, when no `vip_sso_sign_in_idp` callback chose one, just before the start is refused. The built-in callback redirects to the chooser page (`wp-login.php?action=vip-sso-choose`), on sites that force SSO too, so on a normal site the request ends there.
+- **Parameters:** `$redirect` (string) is where the person lands after the sign-in.
+- **Security notes:** the built-in callback does not redirect, and the start is refused with HTTP 400, while the kill switch is on, for a posted sign-in response, for a login form submission with credentials, and for a signed-in user who did not ask to re-authenticate. A callback that ends the request itself takes over the page. A callback that returns lets the start be refused as `sign_in_start_refused`.
 
 ### vip_sso_sign_in_start_client_budget
 
