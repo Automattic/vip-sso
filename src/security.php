@@ -1683,7 +1683,7 @@ function is_replayed_assertion( $id, $expires ) {
 		return true;
 	}
 
-	return ! claim_replay( KIND_ASSERTION, $id, time() + (int) max( $expires + REPLAY_MARGIN - time(), 60 ) );
+	return ! claim_replay( KIND_ASSERTION, replay_scoped_id( $id ), time() + (int) max( $expires + REPLAY_MARGIN - time(), 60 ) );
 }
 
 /**
@@ -1713,7 +1713,22 @@ function is_replayed_logout_request( $id, $not_on_or_after ) {
 
 	$ttl = $not_on_or_after > 0 ? (int) max( $not_on_or_after + REPLAY_MARGIN - time(), 60 ) : SOAP_LOGOUT_REPLAY_TTL;
 
-	return ! claim_replay( KIND_LOGOUT_REQUEST, (string) $id, time() + $ttl );
+	return ! claim_replay( KIND_LOGOUT_REQUEST, replay_scoped_id( (string) $id ), time() + $ttl );
+}
+
+/**
+ * An ID an IdP chose, as the replay table keys it: the IdP's entity ID, a
+ * line break and the ID, for an additional IdP, so one IdP can never use up
+ * (or be refused for) an ID another IdP chose. The primary's IDs are keyed as
+ * they always were. The IDs we choose ourselves (our request IDs) stay shared.
+ *
+ * @param string $id The ID the IdP chose.
+ * @return string
+ */
+function replay_scoped_id( $id ) {
+	$idp = \WPVIP\SSO\Idps\active();
+
+	return null === $idp || \WPVIP\SSO\Idps\PRIMARY === $idp['key'] ? (string) $id : $idp['entity_id'] . "\n" . $id;
 }
 
 /**
@@ -2032,6 +2047,13 @@ function attach_saml_session_flag( $session, $user_id = 0 ) {
 	// (refuse_non_saml_session_on_forced_site()).
 	$session['vip_saml_site'] = (int) get_current_blog_id();
 
+	// The IdP that signed this session in, once more than one is loaded
+	// (session_idp(), should_refuse_session_of_unloaded_idp(), idp_logout_url()).
+	if ( count( \WPVIP\SSO\Idps\all() ) > 1 ) {
+		$idp                     = \WPVIP\SSO\Idps\active();
+		$session['vip_saml_idp'] = null === $idp ? \WPVIP\SSO\Idps\PRIMARY : $idp['key'];
+	}
+
 	// What a LogoutRequest to the IdP must name later (single_logout_at_idp()).
 	$auth = saml_auth();
 
@@ -2173,7 +2195,60 @@ function should_refuse_session_on_forced_site( $user_id ) {
  * @return bool True to refuse.
  */
 function should_refuse_session( $user_id ) {
-	return should_refuse_session_on_forced_site( (int) $user_id ) || \WPVIP\SSO\TwoFactor\should_refuse_session( (int) $user_id );
+	return should_refuse_session_on_forced_site( (int) $user_id ) || should_refuse_session_of_unloaded_idp( (int) $user_id ) || \WPVIP\SSO\TwoFactor\should_refuse_session( (int) $user_id );
+}
+
+/**
+ * The IdP key a session records (`vip_saml_idp`), '' when it has none: a
+ * session from before a second IdP was loaded, a password session, or a
+ * site with one IdP.
+ *
+ * @param int    $user_id User ID.
+ * @param string $token   Session token.
+ * @return string
+ */
+function session_idp( $user_id, $token ) {
+	if ( ! $user_id || '' === $token || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return '';
+	}
+
+	$session = \WP_Session_Tokens::get_instance( (int) $user_id )->get( $token );
+
+	return is_array( $session ) && is_string( $session['vip_saml_idp'] ?? null ) ? $session['vip_saml_idp'] : '';
+}
+
+/**
+ * Whether a forced site must refuse the session behind this request's cookie
+ * because the IdP that started it is no longer loaded (an IdP removed or
+ * disabled, or never valid on this scope). Trust in that IdP ended with its
+ * entry, so its sessions end with it; a site that does not force SSO keeps
+ * them, as it keeps password sessions. A session with no recorded IdP is the
+ * primary's and never refused here. Reads only the session tokens core's
+ * cookie validation already loaded.
+ *
+ * @param int $user_id The user the request was authenticated as.
+ * @return bool True to refuse.
+ */
+function should_refuse_session_of_unloaded_idp( $user_id ) {
+	$tokens = $user_id && empty( $GLOBALS['vip_simple_saml_authenticating'] ) ? ( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array() ) : array();
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		$idp = session_idp( $user_id, (string) $token );
+
+		if ( '' === $idp || isset( \WPVIP\SSO\Idps\all()[ $idp ] ) ) {
+			continue;
+		}
+
+		if ( \WPVIP\SSO\kill_switch_on() || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+			return false;
+		}
+
+		note_refused_session( $user_id, (string) $token, 'idp_not_loaded' );
+
+		return true;
+	}
+
+	return false;
 }
 
 /**
@@ -2185,8 +2260,9 @@ function should_refuse_session( $user_id ) {
  *
  * @param int    $user_id User ID.
  * @param string $token   Session token.
+ * @param string $reason  `not_saml_on_forced_site` or `idp_not_loaded`.
  */
-function note_refused_session( $user_id, $token ) {
+function note_refused_session( $user_id, $token, $reason = 'not_saml_on_forced_site' ) {
 	$site = (int) get_current_blog_id();
 	$key  = hash( 'sha256', $site . '|' . $token );
 
@@ -2204,7 +2280,7 @@ function note_refused_session( $user_id, $token ) {
 	log_event(
 		'session_refused',
 		array(
-			'reason'  => 'not_saml_on_forced_site',
+			'reason'  => $reason,
 			'user_id' => (int) $user_id,
 			'site_id' => $site,
 		)
@@ -2485,6 +2561,16 @@ function single_logout_at_idp( $user_id = 0 ) {
  */
 function idp_logout_url( $session, $user_id = 0 ) {
 	if ( empty( $session['vip_saml'] ) ) {
+		return null;
+	}
+
+	// Single logout is the primary's only (phase 1): a session another IdP
+	// started ends locally, and so does any logout whose request selected
+	// another IdP (a `vip_sso_idp` argument on wp-login.php). A LogoutRequest
+	// there would name the session's NameID to the wrong IdP.
+	$active = \WPVIP\SSO\Idps\active();
+
+	if ( \WPVIP\SSO\Idps\PRIMARY !== ( $session['vip_saml_idp'] ?? \WPVIP\SSO\Idps\PRIMARY ) || ( null !== $active && \WPVIP\SSO\Idps\PRIMARY !== $active['key'] ) ) {
 		return null;
 	}
 
@@ -3856,19 +3942,53 @@ function assertion_signature_verifies( \DOMDocument $dom, array $idp_data ): boo
  */
 function posted_response_document(): ?\DOMDocument {
 	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- SAML POST binding; read-only, same bytes php-saml reads.
-	$raw = isset( $_POST['SAMLResponse'] ) && is_string( $_POST['SAMLResponse'] ) ? $_POST['SAMLResponse'] : '';
+	return parsed_response( isset( $_POST['SAMLResponse'] ) && is_string( $_POST['SAMLResponse'] ) ? $_POST['SAMLResponse'] : '' );
+}
+
+/**
+ * A posted SAMLResponse parsed the way php-saml parses it, once: the IdP
+ * selection (Idps\response_issuer()) and the covering-signature and binding
+ * checks read this one document instead of each parsing the same bytes. Only
+ * the last text is kept, so the document is for reading and verifying, never
+ * edited. libxml's own warnings are not raised for text an unauthenticated
+ * sender chose.
+ *
+ * @param string $raw The posted value, not unslashed (the bytes php-saml reads).
+ * @return \DOMDocument|null Null for empty text, a parse failure or a DOCTYPE.
+ */
+function parsed_response( $raw ): ?\DOMDocument {
+	static $memo = array(
+		'raw' => null,
+		'dom' => null,
+	);
+
+	$raw = (string) $raw;
 
 	if ( '' === $raw ) {
 		return null;
 	}
 
+	if ( $memo['raw'] === $raw ) {
+		return $memo['dom'];
+	}
+
+	$previous = libxml_use_internal_errors( true );
+
 	try {
 		$dom = \OneLogin\Saml2\Utils::loadXML( new \DOMDocument(), base64_decode( $raw ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- SAML POST binding; must match php-saml.
 	} catch ( \Throwable $e ) {
-		return null;
+		$dom = null;
 	}
 
-	return $dom instanceof \DOMDocument ? $dom : null;
+	libxml_clear_errors();
+	libxml_use_internal_errors( $previous );
+
+	$memo = array(
+		'raw' => $raw,
+		'dom' => $dom instanceof \DOMDocument ? $dom : null,
+	);
+
+	return $memo['dom'];
 }
 
 /**
@@ -5535,7 +5655,7 @@ function is_fresh_login( $user_id ) {
  * @param int    $expiration       Unused.
  * @param int    $user_id          User being signed in.
  */
-function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
+function audit_login( $logged_in_cookie, $expire, $expiration, $user_id, $scheme = '', $token = '' ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: the cookie and the lifetimes are never read or logged.
 	// A sign-in held for the second factor is audited when the code passes.
 	if ( ! is_fresh_login( $user_id ) || \WPVIP\SSO\TwoFactor\session_held( $user_id ) ) {
 		return;
@@ -5550,6 +5670,14 @@ function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
 
 	if ( \WPVIP\SSO\TwoFactor\completing( $user_id ) ) {
 		$data['two_factor'] = true;
+	}
+
+	// The IdP the session was started through: the challenge that completes a
+	// held sign-in is a later request, so the session says, not the request.
+	$idp = session_idp( $user_id, (string) $token );
+
+	if ( '' !== $idp ) {
+		$data['idp'] = $idp;
 	}
 
 	log_event( 'login', $data );
@@ -5582,11 +5710,24 @@ function audit_line_recently_written( $key ) {
 }
 
 /**
+ * The audit events that name the identity provider (`idp`, its key) once more
+ * than one is loaded.
+ */
+const IDP_AUDITED_EVENTS = array( 'sign_in_response_refused', 'sign_in_start_refused', 'identity_refused', 'login', 'user_created' );
+
+/**
  * Emit one structured audit line.
  *
  * @param string $event Event name.
  * @param array  $data  Scalar context values only.
  */
 function log_event( $event, array $data ) {
+	// Which IdP, on the sign-in lines, once more than one is loaded. A site
+	// with one IdP writes the lines it always has.
+	if ( in_array( $event, IDP_AUDITED_EVENTS, true ) && ! isset( $data['idp'] ) && count( \WPVIP\SSO\Idps\all() ) > 1 ) {
+		$idp         = \WPVIP\SSO\Idps\active();
+		$data['idp'] = null === $idp ? 'none' : $idp['key'];
+	}
+
 	error_log( 'vip-sso audit ' . wp_json_encode( array_merge( array( 'event' => $event ), $data ) ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- the plugin's single audit sink; VIP ships PHP error_log output to its log service.
 }

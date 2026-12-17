@@ -43,12 +43,60 @@ use function WPVIP\SSO\normalize_pem;
 use function WPVIP\SSO\setting;
 
 /**
+ * The additional identity provider this request is for, or null for the
+ * primary (and for a request with no IdP selected). Asks active(), so the
+ * first call selects: only code that builds a config calls it.
+ *
+ * @return array|null The registry entry.
+ */
+function additional_idp() {
+	$idp = \WPVIP\SSO\Idps\active();
+
+	return null !== $idp && \WPVIP\SSO\Idps\PRIMARY !== $idp['key'] ? $idp : null;
+}
+
+/**
+ * The key the per-build memos below are filed under: '' for the primary, the
+ * entry's key for an additional IdP (a nested with_idp() build included), so
+ * what one IdP's build recorded is never read as another's. Never selects:
+ * it reads the locked selection or the with_idp() frame, so a memo write made
+ * while the registry loads cannot lock the request to the primary.
+ *
+ * @return string
+ */
+function idp_scope() {
+	$memo  = \WPVIP\SSO\Idps\memo();
+	$stack = $memo['stack'] ?? array();
+	$idp   = $stack ? end( $stack ) : ( $memo['selection']['entry'] ?? null );
+
+	return is_array( $idp ) && \WPVIP\SSO\Idps\PRIMARY !== $idp['key'] ? (string) $idp['key'] : '';
+}
+
+/**
+ * The site part of a per-build memo key: the blog ID, with the IdP's key
+ * after it for an additional IdP.
+ *
+ * @return int|string
+ */
+function memo_site() {
+	$scope = idp_scope();
+
+	return '' === $scope ? get_current_blog_id() : get_current_blog_id() . ':' . $scope;
+}
+
+/**
  * Filter callback for `wpsimplesaml_idp_metadata_xml_path` (priority 10).
  *
  * @param string $path Path from earlier filters or empty.
  * @return string
  */
 function idp_metadata_xml_path( $path ) {
+	// The metadata file is the primary's. An additional IdP is built from its
+	// own entry, so upstream reads no file for it.
+	if ( null !== additional_idp() ) {
+		return '';
+	}
+
 	$env_path = metadata_xml_path_setting();
 
 	if ( '' !== $env_path && file_exists( $env_path ) && ! metadata_replaced_by_idp_settings( 'file', $env_path ) ) {
@@ -163,7 +211,7 @@ function metadata_replaced_by_idp_settings( $kind, $value ) {
  *                     `VIP_SAML_IDP_METADATA_XML_PATH`.
  */
 function record_metadata_set_aside( $name ) {
-	$GLOBALS['vip_sso_metadata_set_aside'][ get_current_blog_id() ][ $name ] = true;
+	$GLOBALS['vip_sso_metadata_set_aside'][ memo_site() ][ $name ] = true;
 
 	log_once( 'config_value_ignored', $name );
 }
@@ -203,7 +251,7 @@ function stored_idp_metadata() {
  * @return string[]
  */
 function metadata_set_aside( $reset = false ) {
-	$site = get_current_blog_id();
+	$site = memo_site();
 
 	if ( $reset ) {
 		unset( $GLOBALS['vip_sso_metadata_set_aside'][ $site ] );
@@ -330,6 +378,11 @@ const IDP_METADATA_XML_LAST_PRIORITY = PHP_INT_MAX;
  * @return string
  */
 function idp_metadata_xml( $xml ) {
+	// An additional IdP: its own entry, whatever the paste box holds.
+	if ( null !== additional_idp() && null !== idp_from_env() ) {
+		return build_idp_metadata_xml( idp_from_env() );
+	}
+
 	if ( ! empty( $xml ) ) {
 		// Pasted (or filter-supplied) XML upstream's parser cannot read,
 		// with a complete set of IdP settings: the carrier takes its place,
@@ -394,6 +447,13 @@ function idp_metadata_xml( $xml ) {
  *               text the parser cannot read.
  */
 function idp_metadata_xml_last( $xml ) {
+	// An additional IdP: the entry's own document is the last word, so
+	// upstream's direct Admin\get_config() call in process_response() parses
+	// the IdP that was selected, whatever a callback in between returned.
+	if ( null !== additional_idp() && null !== idp_from_env() ) {
+		return build_idp_metadata_xml( idp_from_env() );
+	}
+
 	if ( is_string( $xml ) && '' !== trim( $xml ) ) {
 		if ( metadata_replaced_by_idp_settings( 'xml', $xml ) ) {
 			return build_idp_metadata_xml( idp_from_env() );
@@ -635,7 +695,7 @@ function read_metadata_file( $path ) {
  * @param int    $count Identity provider entities in the document.
  */
 function record_metadata_ambiguous( $name, $count ) {
-	$GLOBALS['vip_sso_metadata_ambiguous'][ get_current_blog_id() ] = array(
+	$GLOBALS['vip_sso_metadata_ambiguous'][ memo_site() ] = array(
 		'name'  => $name,
 		'count' => (int) $count,
 	);
@@ -651,7 +711,7 @@ function record_metadata_ambiguous( $name, $count ) {
  * @return array{name: string, count: int}|null
  */
 function metadata_ambiguous( $reset = false ) {
-	$site = get_current_blog_id();
+	$site = memo_site();
 
 	if ( $reset ) {
 		unset( $GLOBALS['vip_sso_metadata_ambiguous'][ $site ] );
@@ -676,6 +736,11 @@ function metadata_ambiguous( $reset = false ) {
  * @return string
  */
 function operator_metadata_xml() {
+	// The pasted metadata and the file are the primary's.
+	if ( null !== additional_idp() ) {
+		return '';
+	}
+
 	$path = apply_filters( 'wpsimplesaml_idp_metadata_xml_path', '' );
 
 	if ( is_string( $path ) && '' !== trim( $path ) ) {
@@ -1155,7 +1220,7 @@ function drop_own_metadata_slo( $settings ) {
 function metadata_slo_dropped( $set = null ) {
 	static $dropped = array();
 
-	$blog = get_current_blog_id();
+	$blog = memo_site();
 
 	if ( null !== $set ) {
 		$dropped[ $blog ] = (bool) $set;
@@ -1259,7 +1324,7 @@ function slo_own_keys( $reset = false ) {
 	}
 
 	$network   = (bool) apply_filters( 'wpsimplesaml_network_activated', false );
-	$signature = array( get_current_blog_id(), $network, sp_base_raw_mode(), stored_sp_base( '' ), home_url( '/' ) );
+	$signature = array( memo_site(), $network, sp_base_raw_mode(), stored_sp_base( '' ), home_url( '/' ) );
 
 	if ( is_array( $memo ) && $memo['signature'] === $signature ) {
 		return $memo['keys'];
@@ -1882,11 +1947,13 @@ function set_required_security( array $keys ): void {
 function required_security_holder( bool $write = false, array $keys = array() ): array {
 	static $value = array();
 
+	$scope = idp_scope();
+
 	if ( $write ) {
-		$value = $keys;
+		$value[ $scope ] = $keys;
 	}
 
-	return $value;
+	return $value[ $scope ] ?? array();
 }
 
 /**
@@ -1922,11 +1989,13 @@ function set_refused_security( array $refused ): void {
 function refused_security_holder( bool $write = false, array $refused = array() ): array {
 	static $value = array();
 
+	$scope = idp_scope();
+
 	if ( $write ) {
-		$value = $refused;
+		$value[ $scope ] = $refused;
 	}
 
-	return $value;
+	return $value[ $scope ] ?? array();
 }
 
 /**
@@ -1973,13 +2042,15 @@ function set_signing_override( ?string $layer ): void {
  * @return string|null The stored value.
  */
 function signing_override_holder( bool $write = false, ?string $layer = null ): ?string {
-	static $value = null;
+	static $value = array();
+
+	$scope = idp_scope();
 
 	if ( $write ) {
-		$value = $layer;
+		$value[ $scope ] = $layer;
 	}
 
-	return $value;
+	return $value[ $scope ] ?? null;
 }
 
 /**
@@ -2014,13 +2085,15 @@ function set_late_config_supplied( bool $supplied ): void {
  * @return bool The stored value.
  */
 function late_config_holder( bool $write = false, bool $supplied = false ): bool {
-	static $value = false;
+	static $value = array();
+
+	$scope = idp_scope();
 
 	if ( $write ) {
-		$value = $supplied;
+		$value[ $scope ] = $supplied;
 	}
 
-	return $value;
+	return $value[ $scope ] ?? false;
 }
 
 /**
@@ -2455,15 +2528,16 @@ function log_once( $event, $name, array $extra = array(), $each_request = false 
 	// multisite switch_to_blog(), a long-running WP-CLI command), and each
 	// site's downgrade deserves its own line.
 	$site = get_current_blog_id();
+	$memo = memo_site();
 
 	// A global rather than a static so a long-running process or a test can reset it.
-	if ( isset( $GLOBALS['vip_sso_config_audit_logged'][ $site ][ $event ][ $name ] ) ) {
+	if ( isset( $GLOBALS['vip_sso_config_audit_logged'][ $memo ][ $event ][ $name ] ) ) {
 		return;
 	}
 
-	$GLOBALS['vip_sso_config_audit_logged'][ $site ][ $event ][ $name ] = true;
+	$GLOBALS['vip_sso_config_audit_logged'][ $memo ][ $event ][ $name ] = true;
 
-	if ( ! $each_request && \WPVIP\SSO\Security\audit_line_recently_written( 'config|' . $site . '|' . $event . '|' . $name ) ) {
+	if ( ! $each_request && \WPVIP\SSO\Security\audit_line_recently_written( 'config|' . $memo . '|' . $event . '|' . $name ) ) {
 		return;
 	}
 

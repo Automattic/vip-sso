@@ -422,6 +422,36 @@ class TwoFactorTest extends TestCase {
 		$this->assertSame( 64, strlen( $record['secret'] ), 'only a SHA-256 of the secret is stored' );
 	}
 
+	public function test_the_idp_that_signed_the_user_in_is_held_in_the_record_and_carried_to_the_completed_session(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://primary.example.test/entity' );
+		VIP_SSO_Test_Idps::store( [ VIP_SSO_Test_Idps::entry( 'brand-b' ) ] );
+		\WPVIP\SSO\Idps\reset_request_state();
+
+		$this->turn_on();
+		$this->user();
+		$this->real_hooks();
+
+		\WPVIP\SSO\Idps\with_idp( 'brand-b', fn() => $this->acs( $GLOBALS['__wp_users']['u10@example.test'] ) );
+
+		$this->assertSame( 'brand-b', $this->record()['saml']['idp'], 'hold_session() keeps the field in the record' );
+
+		$this->carry_cookie();
+		$token    = $this->form_token( serve_challenge() );
+		$response = $this->post( '123456', $token );
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+
+		$this->assertArrayHasKey( 'redirect', $response );
+		$this->assertSame( 'brand-b', current( $GLOBALS['__wp_sessions'][ self::USER ] )['vip_saml_idp'], 'complete() copies it onto the completed session' );
+	}
+
+	public function test_a_single_idp_session_has_no_idp_field_after_the_challenge(): void {
+		$token = $this->form_token( $this->challenge() );
+
+		$this->post( '123456', $token );
+
+		$this->assertArrayNotHasKey( 'vip_saml_idp', current( $GLOBALS['__wp_sessions'][ self::USER ] ) );
+	}
+
 	public function test_the_record_is_written_only_at_the_redirect(): void {
 		$this->turn_on();
 		$this->user();

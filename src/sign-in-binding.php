@@ -328,6 +328,120 @@ function rejects_unsolicited() {
 }
 
 /**
+ * `template_redirect` at priority 8, ahead of upstream's endpoint() (9) and
+ * of the unconfigured refusal (8, registered after this one), which build a
+ * config: with more than one IdP loaded, end an /sso/ request that selects no
+ * IdP, before anything is built, counted or written.
+ *
+ * - A response (`/sso/verify`, or a response posted to `/sso/login`) whose
+ *   one Issuer no loaded IdP has: `sign_in_response_refused` `idp_unknown`.
+ * - A start (`/sso/login`) naming a key no loaded IdP has or this site does
+ *   not offer: `sign_in_start_refused` `idp_unknown` or `idp_not_offered`.
+ * - A start that names none while several are offered and no rule chose:
+ *   the chooser's case. `vip_sso_idp_choice_needed` lets the chooser take the
+ *   request (it redirects and ends it); one that comes back is refused like
+ *   an unknown key, so no start ever falls through to a default IdP. A
+ *   signed-in visitor is left to upstream, which sends them on.
+ *
+ * Everything else (metadata, sls, any other path) selects the primary and
+ * never reaches the refusals. With one IdP loaded active() is never null, and
+ * a request outside /sso/ reads nothing.
+ *
+ * @action template_redirect 8
+ */
+function refuse_unavailable_idp() {
+	$action = \WPVIP\SSO\SpKey\request_action();
+
+	if ( '' === $action || null !== \WPVIP\SSO\Idps\active() ) {
+		return;
+	}
+
+	$reason = \WPVIP\SSO\Idps\refusal();
+
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; the response is judged by its signature downstream.
+	if ( 'verify' === $action || isset( $_POST['SAMLResponse'] ) ) {
+		refuse_sign_in( '' === $reason ? 'idp_unknown' : $reason );
+	}
+
+	if ( '' === $reason && is_user_logged_in() ) {
+		return;
+	}
+
+	refuse_idp_start_unselected( true );
+}
+
+/**
+ * `wp_authenticate` at priority 2, ahead of the bound start (9) and
+ * upstream's redirect (10): the same refusal as refuse_unavailable_idp() for
+ * forced SSO's start from wp-login.php. It acts only where a start would
+ * run: forced, upstream's redirect still hooked, no credential attempt (that
+ * is refused at the start of the `authenticate` chain), and no signed-in
+ * user unless `reauth`.
+ *
+ * @action wp_authenticate 2, 2 args
+ *
+ * @param mixed $username Submitted username (wp_signon() passes it).
+ * @param mixed $password Submitted password.
+ */
+function refuse_unavailable_idp_at_login( $username = '', $password = '' ) {
+	if ( false === has_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
+		return;
+	}
+
+	// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- presence checks only, as end_forced_credential_start() and start_bound_sign_in_from_forced_login().
+	if ( ( is_string( $username ) && '' !== $username ) || ( is_string( $password ) && '' !== $password ) || isset( $_POST['log'] ) || isset( $_POST['pwd'] ) || ( is_user_logged_in() && empty( $_REQUEST['reauth'] ) ) || null !== \WPVIP\SSO\Idps\active() ) {
+		return;
+	}
+
+	refuse_idp_start_unselected( true );
+}
+
+/**
+ * End a start that has no IdP: the refusal of active() being null.
+ *
+ * @param bool $choose True where the chooser may take a start that named no
+ *                     IdP (`vip_sso_idp_choice_needed`) before it is refused.
+ */
+function refuse_idp_start_unselected( $choose = false ) {
+	$reason = \WPVIP\SSO\Idps\refusal();
+
+	if ( '' === $reason && $choose ) {
+		/**
+		 * A sign-in start named no identity provider, several are offered and
+		 * no `vip_sso_sign_in_idp` rule chose: the chooser shows itself here
+		 * (it redirects and ends the request). A start no callback ended is refused.
+		 *
+		 * @param string $redirect Where the user lands after sign-in.
+		 */
+		do_action( 'vip_sso_idp_choice_needed', \HumanMade\SimpleSaml\get_redirection_url() );
+	}
+
+	refuse_idp_start( '' === $reason ? 'idp_unknown' : $reason );
+}
+
+/**
+ * End a sign-in start the IdP selection refused: one uniform 400 whatever the
+ * reason, never cached, nothing built, signed, counted or recorded. One
+ * `sign_in_start_refused` line with the reason (`idp_unknown` or
+ * `idp_not_offered`), never the key the request named, at most once an hour
+ * per site and reason (the request is anonymous and repeatable).
+ *
+ * @param string $reason `idp_unknown` or `idp_not_offered`.
+ */
+function refuse_idp_start( $reason ) {
+	if ( ! audit_line_recently_written( 'sign_in_start_refused|' . get_current_blog_id() . '|' . $reason ) ) {
+		log_event( 'sign_in_start_refused', array( 'reason' => $reason ) );
+	}
+
+	send_start_response_headers();
+
+	wp_die( esc_html__( 'Single sign-on could not be started. Go back and choose again, or contact your administrator.', 'vip-sso' ), '', array( 'response' => 400 ) );
+
+	// A site wp_die_handler that returns must not fall through to a start.
+	exit;
+}
+
+/**
  * `wpsimplesaml_action_login` at priority 9, ahead of upstream's
  * action_login() at 10: start a bound sign-in instead of upstream's.
  *
@@ -446,6 +560,10 @@ function end_forced_credential_start( $username, $password ) {
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function gate_upstream_start( $redirect ) {
+	if ( null === \WPVIP\SSO\Idps\active() ) {
+		refuse_idp_start_unselected();
+	}
+
 	if ( request_is_speculative() ) {
 		refuse_speculative_start( $redirect );
 	}
@@ -588,6 +706,12 @@ function end_forced_credential_attempt( $user ) {
  * @param string $redirect Where the user lands after sign-in (RelayState).
  */
 function start_bound_sign_in( $redirect ) {
+	// No IdP selected (the gates ahead of this ended such a start already):
+	// never a start at whichever IdP a config happens to build for.
+	if ( null === \WPVIP\SSO\Idps\active() ) {
+		refuse_idp_start_unselected();
+	}
+
 	$auth = saml_auth();
 
 	if ( ! $auth ) {
@@ -1870,7 +1994,25 @@ function record_sign_in_request( $id, $nonce_hash, $sealed = '' ) {
 
 	$sealed = is_string( $sealed ) && 1 === preg_match( SIGN_IN_SEALED_PATTERN, $sealed ) ? ':' . $sealed : '';
 
-	return put_record_row( '_transient_' . $key, $expires . ':' . hash( 'sha256', (string) $id ) . $sealed );
+	$tag = sign_in_record_idp_tag();
+
+	return put_record_row( '_transient_' . $key, $expires . ':' . hash( 'sha256', (string) $id ) . ( '' === $tag ? '' : ':' . $tag ) . $sealed );
+}
+
+/**
+ * The tag a row-bound start's record carries for the IdP it was made for:
+ * the first sixteen hexadecimal characters of SHA-256 of the IdP's entity ID
+ * for an additional IdP, '' for the primary (a record with no tag is the
+ * primary's, so a site with one IdP writes the record it always has). A
+ * response is accepted only against a record with the tag of the IdP the
+ * response selected (refuse_unsolicited_response()).
+ *
+ * @return string '' or 16 lowercase hexadecimal characters.
+ */
+function sign_in_record_idp_tag() {
+	$idp = \WPVIP\SSO\Idps\active();
+
+	return null === $idp || \WPVIP\SSO\Idps\PRIMARY === $idp['key'] ? '' : substr( hash( 'sha256', (string) $idp['entity_id'] ), 0, 16 );
 }
 
 /**
@@ -1878,25 +2020,31 @@ function record_sign_in_request( $id, $nonce_hash, $sealed = '' ) {
  * it has none that can still be answered.
  *
  * @param string $nonce The browser's nonce (64 hexadecimal characters).
- * @return array{expires: int, hash: string, sealed: string}|null The expiry, SHA-256 (hex) of the
- *                                                                 request ID, and the sealed request ('' for none).
+ * @return array{expires: int, hash: string, sealed: string, idp: string}|null The expiry, SHA-256 (hex) of the
+ *         request ID, the sealed request ('' for none) and the IdP tag ('' for the primary's).
  */
 function outstanding_sign_in( $nonce ) {
 	$value = (string) peek_sign_in_row( '_transient_' . SIGN_IN_REQUEST_PREFIX . hash( 'sha256', (string) $nonce ) );
-	$parts = explode( ':', $value, 3 );
+	$parts = explode( ':', $value, 4 );
 
 	if ( count( $parts ) < 2 || 1 !== preg_match( '/\A\d+\z/', $parts[0] ) || 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $parts[1] ) || (int) $parts[0] <= time() ) {
 		return null;
 	}
 
-	if ( isset( $parts[2] ) && 1 !== preg_match( SIGN_IN_SEALED_PATTERN, $parts[2] ) ) {
+	// An IdP tag (sixteen hexadecimal characters) may sit before the sealed
+	// request, which is never that short. Whatever else follows must be one.
+	$tag    = isset( $parts[2] ) && 1 === preg_match( '/\A[a-f0-9]{16}\z/', $parts[2] ) ? $parts[2] : '';
+	$sealed = implode( ':', array_slice( $parts, '' === $tag ? 2 : 3 ) );
+
+	if ( isset( $parts[ '' === $tag ? 2 : 3 ] ) && 1 !== preg_match( SIGN_IN_SEALED_PATTERN, $sealed ) ) {
 		return null;
 	}
 
 	return array(
 		'expires' => (int) $parts[0],
 		'hash'    => $parts[1],
-		'sealed'  => $parts[2] ?? '',
+		'sealed'  => $sealed,
+		'idp'     => $tag,
 	);
 }
 
@@ -2115,14 +2263,16 @@ function refuse_unsolicited_response() {
 		return;
 	}
 
-	$request_hash = outstanding_sign_in_request( $held );
+	$live = outstanding_sign_in( $held );
 
-	if ( null === $request_hash ) {
+	if ( null === $live ) {
 		refuse_unsolicited( 'unknown_request', $fields );
 		return;
 	}
 
-	if ( ! hash_equals( $request_hash, hash( 'sha256', $in_response_to ) ) ) {
+	// The request must answer this browser's record AND have been made for the
+	// IdP this response selected: a Response from one IdP never answers a start made for another.
+	if ( ! hash_equals( $live['hash'], hash( 'sha256', $in_response_to ) ) || ! hash_equals( $live['idp'], sign_in_record_idp_tag() ) ) {
 		refuse_unsolicited( 'unbound_request', $fields );
 		return;
 	}
