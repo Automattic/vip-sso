@@ -214,6 +214,10 @@ function bootstrap() {
 	// be the matched account's address, not merely collate equal to it
 	// (src/identity.php).
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_lookalike', 7, 4 );
+	// With several identity providers, the asserted address must be in the
+	// domains of the one that verified it. Registered after the lookalike
+	// check, same priority (src/identity.php).
+	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\refuse_email_outside_idp', 7, 4 );
 	// A customer matcher at the default priority (10) can return another
 	// account: re-run the VIP Support guard (not the email check) for it, at 18.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Identity\\recheck_swapped_account', 18, 4 );

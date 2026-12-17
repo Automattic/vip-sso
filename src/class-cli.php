@@ -519,9 +519,19 @@ class CLI {
 	 * certificate fingerprint are cleared with it; the person's next sign-in
 	 * records them again.
 	 *
+	 * [--idp=<key>]
+	 * : With several identity providers on this site or network, the one the
+	 * binding or approval belongs to (`primary`, or an additional provider's
+	 * key). Default: the primary. The NameID Format default and the subject
+	 * attributes are that provider's. An account is bound through one provider
+	 * at a time: to move one to another provider, approve it there with
+	 * --replace --next-sign-in --idp=<key>; only a sign-in verified by that
+	 * provider can use the approval.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp vip-sso bind 12 --next-sign-in
+	 *     wp vip-sso bind 12 --replace --next-sign-in --idp=brand-b
 	 *     wp vip-sso bind 12 --name-id=7c1f0a2e-5d4b-4e1a-9a52-0d5c1e3a9b10 --format=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
 	 *     printf %s 'person@corp.example' | wp vip-sso bind 12 --name-id=-
 	 *     wp vip-sso bind 12 --name-id=k3j2h1g@gatech.edu --subject-attribute=urn:oasis:names:tc:SAML:attribute:pairwise-id
@@ -553,6 +563,7 @@ class CLI {
 			WP_CLI::error( '--format applies only with --name-id.' );
 		}
 
+		$idp_key      = $this->idp_key( $assoc_args );
 		$by_attribute = array_key_exists( 'subject-attribute', $assoc_args );
 
 		if ( $by_attribute && ! $has_id ) {
@@ -586,8 +597,9 @@ class CLI {
 		$hash = '';
 
 		if ( $has_id ) {
-			$attribute = $by_attribute ? $this->subject_attribute( $assoc_args['subject-attribute'] ) : '';
-			$format    = $by_attribute ? '' : $this->bind_format( $assoc_args );
+			// The IdP's own NameID Format default and subject attribute, never the primary's.
+			$attribute = $by_attribute ? $this->as_idp( $idp_key, fn() => $this->subject_attribute( $assoc_args['subject-attribute'] ) ) : '';
+			$format    = $by_attribute ? '' : $this->as_idp( $idp_key, fn() => $this->bind_format( $assoc_args ) );
 			$name      = $assoc_args['name-id'];
 
 			if ( '-' === $name ) {
@@ -637,8 +649,8 @@ class CLI {
 			WP_CLI::warning( 'Identity binding is off (VIP_SAML_IDENTITY_BINDING): the binding is stored but not enforced until the setting is removed or changed.' );
 		}
 
-		// The IdP configured for this site, as a sign-in here would verify it.
-		$idp = Identity\verified_idp();
+		// The IdP configured for this site, as a sign-in here would verify it: the primary's, or the named additional IdP's.
+		$idp = Idps\PRIMARY === $idp_key ? Identity\verified_idp() : (string) Idps\all()[ $idp_key ]['entity_id'];
 
 		if ( '' === $idp && Identity\idp_scoped() ) {
 			WP_CLI::error( 'This site has no identity provider configured, so the binding cannot record which one it belongs to. Run the command with --url for the site whose identity provider the person signs in through.' );
@@ -844,6 +856,11 @@ class CLI {
 	 * default: unbound
 	 * ---
 	 *
+	 * [--idp=<key>]
+	 * : Only accounts bound through this identity provider (`primary`, or an
+	 * additional provider's key). An account with no provider recorded is the
+	 * primary's.
+	 *
 	 * [--limit=<n>]
 	 * : Rows to print, 1 to 1000. The count and ids formats ignore it.
 	 * ---
@@ -872,6 +889,7 @@ class CLI {
 		$status = (string) ( $assoc_args['status'] ?? 'unbound' );
 		$format = (string) ( $assoc_args['format'] ?? 'table' );
 		$limit  = (string) ( $assoc_args['limit'] ?? '100' );
+		$idp    = array_key_exists( 'idp', $assoc_args ) ? $this->idp_key( $assoc_args ) : '';
 
 		// Validated here rather than with a docblock `options:` list, whose
 		// own error does not say which values are accepted.
@@ -894,7 +912,7 @@ class CLI {
 		$matching = array();
 
 		foreach ( $overview as $id => $row ) {
-			if ( $this->status_matches( $row, $status ) ) {
+			if ( $this->status_matches( $row, $status ) && ( '' === $idp || Identity\idp_key_for( $row['idp'] ) === $idp ) ) {
 				$matching[] = $id;
 			}
 		}
@@ -965,6 +983,41 @@ class CLI {
 				)
 			);
 		}
+	}
+
+	/**
+	 * The identity provider key a command names with --idp, validated against
+	 * the registry; `primary` when it is not given. Ends the command on one
+	 * that is not loaded here, naming the keys that are.
+	 *
+	 * @param array $assoc_args Options.
+	 * @return string
+	 */
+	private function idp_key( array $assoc_args ) {
+		if ( ! array_key_exists( 'idp', $assoc_args ) ) {
+			return Idps\PRIMARY;
+		}
+
+		$key = $assoc_args['idp'];
+		$all = Idps\all();
+
+		if ( ! is_string( $key ) || 1 !== preg_match( Idps\KEY_PATTERN, $key ) || ! isset( $all[ $key ] ) ) {
+			WP_CLI::error( sprintf( 'Invalid --idp. Use one of: %s.', implode( ', ', array_map( 'strval', array_keys( $all ) ) ) ) );
+		}
+
+		return $key;
+	}
+
+	/**
+	 * Run a callback with an identity provider answering as the active one
+	 * (its NameID Format, attributes and the rest of its own settings).
+	 *
+	 * @param string   $key Key from idp_key().
+	 * @param callable $callback Callback.
+	 * @return mixed
+	 */
+	private function as_idp( $key, callable $callback ) {
+		return Idps\PRIMARY === $key ? $callback() : Idps\with_idp( $key, $callback );
 	}
 
 	/**
