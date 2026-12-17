@@ -145,7 +145,12 @@ class LoginChooserTest extends TestCase {
 	// ---- the chooser page ----
 
 	public function test_chooser_markup_has_a_heading_a_list_and_accessible_names(): void {
-		$html = chooser_markup( array( 'primary' => 'Brand A', 'brand-b' => 'Brand B' ) );
+		$html = chooser_markup(
+			array(
+				'primary' => 'Brand A',
+				'brand-b' => 'Brand B',
+			) 
+		);
 
 		$this->assertSame( 1, substr_count( $html, '<h2>' ) );
 		$this->assertSame( 0, substr_count( $html, '<h1' ), 'core\'s login_header owns the page h1' );
@@ -199,12 +204,12 @@ class LoginChooserTest extends TestCase {
 
 	public static function forced_cases_that_do_not_redirect(): array {
 		return array(
-			'a named IdP'        => array( 'named' ),
-			'a credential attempt' => array( 'credentials' ),
-			'a posted log field' => array( 'post_log' ),
+			'a named IdP'                                  => array( 'named' ),
+			'a credential attempt'                         => array( 'credentials' ),
+			'a posted log field'                           => array( 'post_log' ),
 			'upstream unhooked (kill switch, VIP Support)' => array( 'killed' ),
-			'the sign-in rule chose' => array( 'filter_chose' ),
-			'not forced'         => array( 'not_forced' ),
+			'the sign-in rule chose'                       => array( 'filter_chose' ),
+			'not forced'                                   => array( 'not_forced' ),
 		);
 	}
 
