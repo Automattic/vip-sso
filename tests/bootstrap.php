@@ -1098,6 +1098,34 @@ if ( ! function_exists( 'delete_user_meta' ) ) {
 	}
 }
 
+if ( ! function_exists( 'delete_metadata' ) ) {
+	// Like core's delete_metadata() for users: with $delete_all, the key goes from every user's meta, whatever
+	// the value (uninstall.php's use); otherwise it is delete_user_meta() on the one user.
+	function delete_metadata( $meta_type, $object_id, $meta_key, $meta_value = '', $delete_all = false ) {
+		vip_sso_test_record_write( 'delete_metadata' );
+
+		if ( 'user' !== $meta_type ) {
+			return false;
+		}
+
+		if ( ! $delete_all ) {
+			return delete_user_meta( $object_id, $meta_key, $meta_value );
+		}
+
+		$found = false;
+
+		foreach ( array_keys( (array) $GLOBALS['__wp_user_meta'] ) as $user_id ) {
+			if ( array_key_exists( $meta_key, $GLOBALS['__wp_user_meta'][ $user_id ] ) ) {
+				$found = true;
+			}
+
+			unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $meta_key ], $GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $meta_key ] );
+		}
+
+		return $found;
+	}
+}
+
 if ( ! function_exists( 'maybe_serialize' ) ) {
 	function maybe_serialize( $data ) {
 		return ( is_array( $data ) || is_object( $data ) ) ? serialize( $data ) : $data;

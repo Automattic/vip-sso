@@ -3515,6 +3515,70 @@ function check_vip_support() {
 }
 
 /**
+ * Two Factor's class, and the public methods the opt-in WordPress two-factor
+ * step (0.17.0) calls on it, by name: one list, so TwoFactor\available() and
+ * the two_factor preflight check cannot disagree about what "available"
+ * means. A missing class or method means the step cannot run safely and
+ * refuses every SSO sign-in rather than skipping the code.
+ */
+const TWO_FACTOR_CLASS = 'Two_Factor_Core';
+
+const TWO_FACTOR_API_METHODS = array(
+	'get_available_providers_for_user',
+	'get_provider_for_user',
+	'process_provider',
+	'maybe_show_last_login_failure_notice',
+);
+
+/** Filters of the two-factor step that site code can use to change who is challenged; the check lists their callbacks. */
+const TWO_FACTOR_SITE_FILTERS = array( 'vip_sso_two_factor_accepted_providers', 'vip_sso_two_factor_user_in_scope' );
+
+/**
+ * What Two Factor lacks: the class name when it is absent, else each missing
+ * method. Empty means the API is all there. Reads nothing from the database.
+ *
+ * @return string[]
+ */
+function two_factor_api_missing() {
+	if ( ! class_exists( TWO_FACTOR_CLASS ) ) {
+		return array( TWO_FACTOR_CLASS );
+	}
+
+	$missing = array();
+
+	foreach ( TWO_FACTOR_API_METHODS as $method ) {
+		if ( ! is_callable( array( TWO_FACTOR_CLASS, $method ) ) ) {
+			$missing[] = TWO_FACTOR_CLASS . '::' . $method;
+		}
+	}
+
+	return $missing;
+}
+
+/**
+ * The opt-in two-factor step as the status surfaces report it: whether it is
+ * required on this site, its scope and unenrolled mode, and whether Two
+ * Factor is available. Answers come from the TwoFactor namespace (new in
+ * 0.17.0) when it is loaded, else from the safe off defaults; availability
+ * falls back to the shared API list. One request-cached setting read at
+ * most, and no blog switch.
+ *
+ * @return array{required: bool, scope: string, unenrolled: string, available: bool, missing: string[]}
+ */
+function two_factor_state() {
+	$ns      = 'WPVIP\\SSO\\TwoFactor\\';
+	$missing = two_factor_api_missing();
+
+	return array(
+		'required'   => function_exists( $ns . 'required' ) ? (bool) call_user_func( $ns . 'required' ) : false,
+		'scope'      => function_exists( $ns . 'scope' ) ? (string) call_user_func( $ns . 'scope' ) : 'all',
+		'unenrolled' => function_exists( $ns . 'unenrolled_mode' ) ? (string) call_user_func( $ns . 'unenrolled_mode' ) : 'refuse',
+		'available'  => function_exists( $ns . 'available' ) ? (bool) call_user_func( $ns . 'available' ) : ! $missing,
+		'missing'    => $missing,
+	);
+}
+
+/**
  * two_factor: our callback on the platform's wpcom_vip_use_custom_sso narrows
  * its 2FA exemption to SAML sessions, but passes through any decision an
  * earlier callback made. Any other callback there may give the whole site
@@ -3540,20 +3604,58 @@ function check_two_factor() {
 		}
 	}
 
+	// Site code on the two-factor step's filters is trusted (it can change
+	// who is challenged); list it so an operator sees it.
+	$site_filters = array();
+
+	foreach ( TWO_FACTOR_SITE_FILTERS as $hook ) {
+		foreach ( hook_callbacks( $hook ) as $priority => $callbacks ) {
+			foreach ( (array) $callbacks as $callback ) {
+				$function       = is_array( $callback ) && array_key_exists( 'function', $callback ) ? $callback['function'] : $callback;
+				$site_filters[] = sprintf( '%s: %s (priority %d)', $hook, describe_callback( $function ), (int) $priority );
+			}
+		}
+	}
+
+	$state  = two_factor_state();
 	$detail = array(
 		'narrowing_callback' => $found,
 		'other_callbacks'    => $others,
+		'require_2fa'        => $state['required'],
+		'scope'              => $state['scope'],
+		'unenrolled'         => $state['unenrolled'],
+		'two_factor_api'     => $state['available'],
+		'missing_api'        => $state['missing'],
+		'site_filters'       => $site_filters,
 	);
 
+	// With the option on and no Two Factor, every SSO sign-in is refused
+	// (fail closed): the one state here that is a fail, not a warning.
+	if ( $state['required'] && ! $state['available'] ) {
+		return check(
+			'two_factor',
+			'fail',
+			sprintf(
+				'WordPress two-factor is required after SSO sign-in, but Two Factor is not available%s, so every SSO sign-in is refused. Restore Two Factor, or set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard.',
+				$state['missing'] ? ' (missing: ' . implode( ', ', $state['missing'] ) . ')' : ''
+			),
+			$detail
+		);
+	}
+
+	$suffix = $state['required']
+		? sprintf( ' WordPress two-factor is required after SSO sign-in (scope %s, users without a factor: %s).', $state['scope'], $state['unenrolled'] )
+		: '';
+
 	if ( $others ) {
-		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ), $detail );
+		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ) . $suffix, $detail );
 	}
 
 	if ( ! $found ) {
-		return check( 'two_factor', 'warn', 'The callback that limits the platform two-factor exemption to SSO sessions is not attached.', $detail );
+		return check( 'two_factor', 'warn', 'The callback that limits the platform two-factor exemption to SSO sessions is not attached.' . $suffix, $detail );
 	}
 
-	return check( 'two_factor', 'pass', 'The platform two-factor exemption applies to SSO sessions only.', $detail );
+	return check( 'two_factor', 'pass', 'The platform two-factor exemption applies to SSO sessions only.' . $suffix, $detail );
 }
 
 /**

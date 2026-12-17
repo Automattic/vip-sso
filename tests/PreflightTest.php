@@ -3315,6 +3315,89 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['narrowing_callback'] );
 	}
 
+	/** The one list the opt-in two-factor step and this check share (0.17.0). */
+	public function test_the_two_factor_api_list_is_the_four_methods_the_step_calls(): void {
+		$this->assertSame( 'Two_Factor_Core', \WPVIP\SSO\Preflight\TWO_FACTOR_CLASS );
+		$this->assertSame(
+			[ 'get_available_providers_for_user', 'get_provider_for_user', 'process_provider', 'maybe_show_last_login_failure_notice' ],
+			\WPVIP\SSO\Preflight\TWO_FACTOR_API_METHODS
+		);
+	}
+
+	public function test_two_factor_check_reports_the_step_off_and_keeps_the_pass_message(): void {
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'The platform two-factor exemption applies to SSO sessions only.', $check['message'], 'off: the message is the 0.16.0 one' );
+		$this->assertFalse( $check['detail']['require_2fa'] );
+		$this->assertSame( 'all', $check['detail']['scope'] );
+		$this->assertSame( 'refuse', $check['detail']['unenrolled'] );
+		$this->assertIsBool( $check['detail']['two_factor_api'] );
+		$this->assertIsArray( $check['detail']['missing_api'] );
+		$this->assertSame( [], $check['detail']['site_filters'] );
+	}
+
+	public function test_two_factor_check_lists_callbacks_on_the_step_filters(): void {
+		add_filter( 'vip_sso_two_factor_user_in_scope', '__return_true', 12 );
+		add_filter( 'vip_sso_two_factor_accepted_providers', '__return_empty_array' );
+
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertContains( 'vip_sso_two_factor_user_in_scope: __return_true (priority 12)', $check['detail']['site_filters'] );
+		$this->assertContains( 'vip_sso_two_factor_accepted_providers: __return_empty_array (priority 10)', $check['detail']['site_filters'] );
+		$this->assertSame( 'pass', $check['status'], 'listed, not a failure: site code is trusted' );
+	}
+
+	public function test_two_factor_check_fails_when_required_and_two_factor_is_missing(): void {
+		if ( ! function_exists( 'WPVIP\\SSO\\TwoFactor\\required' ) ) {
+			$this->markTestSkipped( 'src/two-factor.php (PA-vip-sso-207) is not loaded.' );
+		}
+
+		if ( ! \WPVIP\SSO\Preflight\two_factor_api_missing() ) {
+			$this->markTestSkipped( 'A Two Factor shim is loaded; the fail path is covered with it removed in TwoFactorPreflightTest.' );
+		}
+
+		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [ 'require_2fa' => true ];
+
+		$report = run();
+		$check  = $this->check( $report, 'two_factor' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertGreaterThanOrEqual( 1, $report['summary']['fail'] );
+		$this->assertStringContainsString( 'every SSO sign-in is refused', $check['message'] );
+		$this->assertStringContainsString( 'WPVIP_SSO_REQUIRE_2FA', $check['message'], 'the recovery is named' );
+		$this->assertTrue( $check['detail']['require_2fa'] );
+		$this->assertFalse( $check['detail']['two_factor_api'] );
+		$this->assertContains( 'Two_Factor_Core', $check['detail']['missing_api'] );
+		$this->assertFalse( $report['ready'], 'a failing check makes the report not ready' );
+	}
+
+	public function test_two_factor_check_does_not_fail_when_off_and_two_factor_is_missing(): void {
+		if ( ! \WPVIP\SSO\Preflight\two_factor_api_missing() ) {
+			$this->markTestSkipped( 'A Two Factor shim is loaded.' );
+		}
+
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertSame( 'pass', $check['status'], 'off: Two Factor is not needed by this plugin' );
+		$this->assertFalse( $check['detail']['two_factor_api'] );
+	}
+
+	/**
+	 * The two_factor check adds no blog switch: the budget on a network stays
+	 * exactly where 0.16.0 left it (Lessons 0.15.2).
+	 */
+	public function test_two_factor_check_makes_no_blog_switch(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_blog_stack']   = [];
+		$before                       = $GLOBALS['__wp_switch_count'] ?? 0;
+
+		\WPVIP\SSO\Preflight\check_two_factor();
+
+		$this->assertSame( $before, $GLOBALS['__wp_switch_count'] ?? 0 );
+		$this->assertSame( [], $GLOBALS['__wp_blog_stack'] );
+	}
+
 	// --- dashboard_sync_removed -----------------------------------------
 
 	private const SENTINEL = 'SEKRET-DASH-9f3a-do-not-print';
@@ -4212,6 +4295,28 @@ class PreflightTest extends TestCase {
 		$this->assertNotEmpty( $profile['needs'] );
 		$this->assertSame( [], $profile['notes'] );
 		unset( $golden['report']['checks'][ $config_index ]['detail']['idp_profile'] );
+
+		// Added the opt-in two-factor step's detail to the two_factor check
+		// (0.17.0): the message and status are the 0.16.0 ones with the option
+		// off. Assert the new keys, then take them out so the rest of the
+		// report is still held to the 7e05ba2 bytes. This is a deliberate
+		// change to the check, not to the fixture file.
+		$tf_index = array_search( 'two_factor', array_column( $golden['report']['checks'], 'id' ), true );
+		$this->assertIsInt( $tf_index, 'two_factor is in the report' );
+		$tf = $golden['report']['checks'][ $tf_index ]['detail'];
+		$this->assertFalse( $tf['require_2fa'] );
+		$this->assertSame( 'all', $tf['scope'] );
+		$this->assertSame( 'refuse', $tf['unenrolled'] );
+		$this->assertArrayHasKey( 'two_factor_api', $tf );
+		$this->assertSame( [], $tf['site_filters'] );
+		unset(
+			$golden['report']['checks'][ $tf_index ]['detail']['require_2fa'],
+			$golden['report']['checks'][ $tf_index ]['detail']['scope'],
+			$golden['report']['checks'][ $tf_index ]['detail']['unenrolled'],
+			$golden['report']['checks'][ $tf_index ]['detail']['two_factor_api'],
+			$golden['report']['checks'][ $tf_index ]['detail']['missing_api'],
+			$golden['report']['checks'][ $tf_index ]['detail']['site_filters']
+		);
 
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 

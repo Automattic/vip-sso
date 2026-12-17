@@ -76,26 +76,42 @@ function register() {
 			'output_schema'       => array(
 				'type'       => 'object',
 				'properties' => array(
-					'configured'       => array( 'type' => 'boolean' ),
-					'valid'            => array( 'type' => 'boolean' ),
-					'forced'           => array( 'type' => 'boolean' ),
-					'kill_switch'      => array( 'type' => 'boolean' ),
-					'idp_entity_id'    => array( 'type' => 'string' ),
-					'sp_entity_id'     => array( 'type' => 'string' ),
-					'acs_url'          => array( 'type' => 'string' ),
-					'metadata_url'     => array( 'type' => 'string' ),
-					'error'            => array( 'type' => 'string' ),
-					'sp_key_source'    => array(
+					'configured'            => array( 'type' => 'boolean' ),
+					'valid'                 => array( 'type' => 'boolean' ),
+					'forced'                => array( 'type' => 'boolean' ),
+					'kill_switch'           => array( 'type' => 'boolean' ),
+					'idp_entity_id'         => array( 'type' => 'string' ),
+					'sp_entity_id'          => array( 'type' => 'string' ),
+					'acs_url'               => array( 'type' => 'string' ),
+					'metadata_url'          => array( 'type' => 'string' ),
+					'error'                 => array( 'type' => 'string' ),
+					'sp_key_source'         => array(
 						'type'        => 'string',
 						'description' => 'Where the SP encryption keypair comes from: env (VIP_SAML_SP_CERT or VIP_SAML_SP_KEY), filter (a vip_simple_saml_settings filter), managed (made and kept by VIP SSO) or none. The source only, never key material.',
 					),
-					'sp_key_expires'   => array(
+					'sp_key_expires'        => array(
 						'type'        => 'string',
 						'description' => 'Expiry date (YYYY-MM-DD) of the managed SP encryption certificate; empty when the keypair is not managed.',
 					),
-					'identity_binding' => array(
+					'identity_binding'      => array(
 						'type'        => 'string',
 						'description' => 'Account binding mode (strict, first-login or off) and how it was set, as the identity_binding row of wp vip-sso status shows it, such as "strict (default)". A mode name only, never an identity.',
+					),
+					'require_2fa'           => array(
+						'type'        => 'boolean',
+						'description' => 'Whether WordPress two-factor is required after SAML sign-in on this site (the opt-in added in 0.17.0). False when it is off.',
+					),
+					'two_factor_scope'      => array(
+						'type'        => 'string',
+						'description' => 'Who must have two-factor when it is required: all (everyone who signs in with SSO) or admins (users with administrator capabilities).',
+					),
+					'two_factor_unenrolled' => array(
+						'type'        => 'string',
+						'description' => 'What happens to a user in scope with no accepted two-factor method: refuse (sign-in refused until an administrator allows setup) or enroll (the user may sign in to set it up).',
+					),
+					'two_factor_available'  => array(
+						'type'        => 'boolean',
+						'description' => 'Whether the Two Factor plugin and the methods VIP SSO calls on it are present. When two-factor is required and this is false, every SSO sign-in is refused.',
 					),
 				),
 			),
@@ -268,21 +284,27 @@ function status() {
 
 	$kill   = \WPVIP\SSO\kill_switch_on();
 	$sp_key = \WPVIP\SSO\SpKey\inspect( $config, time() );
+	$two    = \WPVIP\SSO\Preflight\two_factor_state();
 
 	return array(
-		'configured'       => ! empty( $config ),
-		'valid'            => null !== $built['settings'],
-		'forced'           => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		'kill_switch'      => $kill,
-		'idp_entity_id'    => config_url( $config, array( 'idp', 'entityId' ), '' ),
-		'sp_entity_id'     => config_url( $config, array( 'sp', 'entityId' ), '' ),
-		'acs_url'          => config_url( $config, array( 'sp', 'assertionConsumerService', 'url' ), '' ),
+		'configured'            => ! empty( $config ),
+		'valid'                 => null !== $built['settings'],
+		'forced'                => (bool) apply_filters( 'wpsimplesaml_force', false ),
+		'kill_switch'           => $kill,
+		'idp_entity_id'         => config_url( $config, array( 'idp', 'entityId' ), '' ),
+		'sp_entity_id'          => config_url( $config, array( 'sp', 'entityId' ), '' ),
+		'acs_url'               => config_url( $config, array( 'sp', 'assertionConsumerService', 'url' ), '' ),
 		// '' while the kill switch is on: the endpoint answers 503 then.
-		'metadata_url'     => $kill ? '' : metadata_url(),
-		'error'            => $built['error'],
-		'sp_key_source'    => $sp_key['source'],
-		'sp_key_expires'   => $sp_key['not_after'] > 0 ? gmdate( 'Y-m-d', $sp_key['not_after'] ) : '',
-		'identity_binding' => identity_binding_label(),
+		'metadata_url'          => $kill ? '' : metadata_url(),
+		'error'                 => $built['error'],
+		'sp_key_source'         => $sp_key['source'],
+		'sp_key_expires'        => $sp_key['not_after'] > 0 ? gmdate( 'Y-m-d', $sp_key['not_after'] ) : '',
+		'identity_binding'      => identity_binding_label(),
+		// Read only: the opt-in WordPress two-factor step after SAML sign-in.
+		'require_2fa'           => $two['required'],
+		'two_factor_scope'      => $two['scope'],
+		'two_factor_unenrolled' => $two['unenrolled'],
+		'two_factor_available'  => $two['available'],
 	);
 }
 
