@@ -148,6 +148,8 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		unset( $status['identity_binding'] );
 		// The SP key source and expiry, checked on their own in tests/SpKeyTest.php.
 		unset( $status['sp_key_source'], $status['sp_key_expires'] );
+		// The two-factor keys, checked on their own below.
+		unset( $status['require_2fa'], $status['two_factor_scope'], $status['two_factor_unenrolled'], $status['two_factor_available'] );
 
 		return $status;
 	}
@@ -1031,5 +1033,56 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertSame( 0, self::$to_string_calls );
 		$this->assertSame( '7', \WPVIP\SSO\Preflight\terminal_safe( 7 ) );
 		$this->assertSame( '', \WPVIP\SSO\Preflight\terminal_safe( null ) );
+	}
+
+	// --- two-factor keys (0.17.0) ----------------------------
+
+	public function test_status_ability_reports_the_two_factor_step_off_by_default(): void {
+		$status = \WPVIP\SSO\Abilities\status();
+
+		$this->assertFalse( $status['require_2fa'] );
+		$this->assertSame( 'all', $status['two_factor_scope'] );
+		$this->assertSame( 'refuse', $status['two_factor_unenrolled'] );
+		$this->assertIsBool( $status['two_factor_available'] );
+	}
+
+	public function test_status_two_factor_availability_follows_the_shared_api_list(): void {
+		if ( function_exists( 'WPVIP\\SSO\\TwoFactor\\available' ) ) {
+			$this->markTestSkipped( 'TwoFactor\available() answers; tests/TwoFactorPreflightTest.php pins it to the same list.' );
+		}
+
+		$this->assertSame(
+			! \WPVIP\SSO\Preflight\two_factor_api_missing(),
+			\WPVIP\SSO\Abilities\status()['two_factor_available']
+		);
+	}
+
+	public function test_status_two_factor_keys_come_from_the_two_factor_functions_when_loaded(): void {
+		if ( ! function_exists( 'WPVIP\\SSO\\TwoFactor\\required' ) ) {
+			$this->markTestSkipped( 'src/two-factor.php (PA-vip-sso-207) is not loaded.' );
+		}
+
+		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [ 'require_2fa' => true, 'two_factor_scope' => 'admins', 'two_factor_unenrolled' => 'enroll' ];
+
+		$status = \WPVIP\SSO\Abilities\status();
+
+		$this->assertTrue( $status['require_2fa'] );
+		$this->assertSame( 'admins', $status['two_factor_scope'] );
+		$this->assertSame( 'enroll', $status['two_factor_unenrolled'] );
+	}
+
+	public function test_status_two_factor_keys_carry_no_secret_and_match_the_schema_types(): void {
+		$this->register_all();
+		$properties = $GLOBALS['__wp_abilities']['vip-sso/status']['output_schema']['properties'];
+		$status     = \WPVIP\SSO\Abilities\status();
+
+		$this->assertSame( 'boolean', $properties['require_2fa']['type'] );
+		$this->assertSame( 'string', $properties['two_factor_scope']['type'] );
+		$this->assertSame( 'string', $properties['two_factor_unenrolled']['type'] );
+		$this->assertSame( 'boolean', $properties['two_factor_available']['type'] );
+		$this->assertIsBool( $status['require_2fa'] );
+		$this->assertIsString( $status['two_factor_scope'] );
+		$this->assertIsString( $status['two_factor_unenrolled'] );
+		$this->assertIsBool( $status['two_factor_available'] );
 	}
 }

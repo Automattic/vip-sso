@@ -185,7 +185,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertCount( 2, $abilities, 'exactly two abilities, no mutating one' );
 		$status = $abilities['vip-sso/status'];
 		$this->assertSame( 'SAML SSO status', $status['label'] );
-		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'sp_key_source', 'sp_key_expires', 'identity_binding' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus sp_key_source and sp_key_expires and identity_binding' );
+		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'sp_key_source', 'sp_key_expires', 'identity_binding', 'require_2fa', 'two_factor_scope', 'two_factor_unenrolled', 'two_factor_available' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus sp_key_source, sp_key_expires, identity_binding and the four two-factor keys' );
 		$this->assertTrue( $status['meta']['show_in_rest'] );
 	}
 
@@ -450,6 +450,15 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertSame( 'none', $status['sp_key_source'] );
 		$this->assertSame( '', $status['sp_key_expires'] );
 		unset( $status['sp_key_source'], $status['sp_key_expires'] );
+
+		// Added the opt-in two-factor step's four read-only keys (0.17.0):
+		// off by default. Assert the defaults, then hold the rest to the
+		// 7e05ba2 bytes. tests/DiagnosticsAbilitiesTest.php covers them.
+		$this->assertFalse( $status['require_2fa'] );
+		$this->assertSame( 'all', $status['two_factor_scope'] );
+		$this->assertSame( 'refuse', $status['two_factor_unenrolled'] );
+		$this->assertIsBool( $status['two_factor_available'] );
+		unset( $status['require_2fa'], $status['two_factor_scope'], $status['two_factor_unenrolled'], $status['two_factor_available'] );
 
 		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form, then hold the rest to the

@@ -102,6 +102,15 @@ const UNINSTALL_REWRITE_HEALED_OPTION = 'vip_sso_rewrite_healed';
  */
 const UNINSTALL_MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
 
+/**
+ * The user meta keys of the opt-in two-factor step (0.17.0): the pending
+ * challenge record and the single-use setup pass. Written by
+ * src/two-factor.php and src/two-factor-setup.php, which cannot be loaded
+ * here on their own; tests/UninstallTest.php fails when the names differ.
+ * User meta is one table for a whole network, so one call covers every site.
+ */
+const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass' );
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -113,6 +122,16 @@ const UNINSTALL_SITES_MAX_PAGES = 50;
 function uninstall_clear_cron_events() {
 	foreach ( UNINSTALL_CRON_HOOKS as $hook ) {
 		wp_unschedule_hook( $hook );
+	}
+}
+
+/**
+ * Remove the two-factor step's user meta for every user: no meta_query, one
+ * delete per key (the whole key, whatever the value).
+ */
+function uninstall_delete_two_factor_user_meta() {
+	foreach ( UNINSTALL_USER_META_KEYS as $key ) {
+		delete_metadata( 'user', 0, $key, '', true );
 	}
 }
 
@@ -183,6 +202,7 @@ if ( $vip_sso_switched ) {
 // an event there finds no callback when it runs, which does nothing.
 uninstall_clear_cron_events();
 uninstall_delete_census_transient();
+uninstall_delete_two_factor_user_meta();
 
 if ( is_multisite() ) {
 	$vip_sso_this_site = (int) get_current_blog_id();
