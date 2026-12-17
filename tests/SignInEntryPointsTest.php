@@ -23,12 +23,11 @@ class SignInEntryPointsTest extends TestCase {
 
 	/**
 	 * Hook => priority => callbacks (namespace WPVIP\SSO\ dropped), section 2.1 rows E1 to E6, I1 to I6.
-	 * 8 on wpsimplesaml_action_login and wp_authenticate: PA-vip-sso-216's chooser redirects.
+	 * The chooser (PA-vip-sso-216) rides `vip_sso_idp_choice_needed`, fired by PA-214's gates (template_redirect 8, wp_authenticate 2) just before they refuse; it adds nothing to the start hooks.
 	 */
 	private const DOCUMENTED = [
 		'wpsimplesaml_action_login'    => [
 			1  => [ 'Security\\refuse_response_at_login' ],
-			8  => [ 'Login\\redirect_login_endpoint_to_chooser' ],
 			9  => [ 'Delegation\\start_document', 'Security\\start_bound_sign_in_from_login_action', 'SpSigningKey\\sign_upstream_login_start' ],
 		],
 		'wpsimplesaml_action_verify'   => [
@@ -41,15 +40,16 @@ class SignInEntryPointsTest extends TestCase {
 		'wpsimplesaml_action_metadata' => [ 9 => [ 'SpKey\\serve_managed_metadata' ] ],
 		'wp_authenticate'              => [
 			1 => [ 'Security\\block_sso_login_redirect_when_killed' ],
+			2 => [ 'Security\\refuse_unavailable_idp_at_login' ],
 			5 => [ 'Support\\allow_vip_support_login' ],
-			8 => [ 'Login\\redirect_forced_login_to_chooser' ],
 			9 => [ 'Security\\start_bound_sign_in_from_forced_login', 'SpSigningKey\\sign_upstream_forced_start' ],
 		],
 		'wp_logout'                    => [ 5 => [ 'Security\\single_logout_at_idp' ] ],
 		'login_form_logout'            => [ 10 => [ 'Security\\remember_saml_session_for_logout' ] ],
 		'login_form_vip-sso-choose'    => [ 10 => [ 'Login\\render_chooser' ] ],
+		'vip_sso_idp_choice_needed'    => [ 10 => [ 'Login\\redirect_to_chooser' ] ],
 		'template_redirect'            => [
-			8 => [ 'Config\\serve_sp_metadata_without_idp', 'Security\\refuse_sso_endpoint_when_unconfigured', 'no_cache_sso_endpoint' ],
+			8 => [ 'Config\\serve_sp_metadata_without_idp', 'Security\\refuse_sso_endpoint_when_unconfigured', 'Security\\refuse_unavailable_idp', 'no_cache_sso_endpoint' ],
 		],
 	];
 
@@ -123,21 +123,13 @@ class SignInEntryPointsTest extends TestCase {
 		}
 	}
 
-	public function test_the_chooser_redirects_run_ahead_of_every_start(): void {
+	public function test_the_chooser_adds_nothing_to_the_start_hooks(): void {
 		$registered = self::registered();
 
 		foreach ( [ 'wpsimplesaml_action_login', 'wp_authenticate' ] as $hook ) {
-			$priorities = array_keys( self::shape( $registered[ $hook ] ) );
-			$chooser    = 'wp_authenticate' === $hook ? 'Login\\redirect_forced_login_to_chooser' : 'Login\\redirect_login_endpoint_to_chooser';
-
-			foreach ( self::shape( $registered[ $hook ] ) as $priority => $names ) {
-				if ( in_array( $chooser, $names, true ) ) {
-					$this->assertSame( 8, $priority );
-				}
+			foreach ( self::shape( $registered[ $hook ] ) as $names ) {
+				$this->assertSame( [], array_filter( $names, static fn( $n ) => 0 === strpos( $n, 'Login\\' ) ), "{$hook}: the chooser takes over through vip_sso_idp_choice_needed, after the gate" );
 			}
-
-			$starts = array_filter( $priorities, static fn( $p ) => 9 === $p );
-			$this->assertNotEmpty( $starts, "{$hook}: the bound and managed starts are at 9" );
 		}
 	}
 

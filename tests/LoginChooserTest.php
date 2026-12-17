@@ -13,8 +13,7 @@ use WPVIP\SSO\Idps;
 use function WPVIP\SSO\Login\chooser_markup;
 use function WPVIP\SSO\Login\chooser_url;
 use function WPVIP\SSO\Login\link_url;
-use function WPVIP\SSO\Login\redirect_forced_login_to_chooser;
-use function WPVIP\SSO\Login\redirect_login_endpoint_to_chooser;
+use function WPVIP\SSO\Login\redirect_to_chooser;
 use function WPVIP\SSO\Login\render_link;
 use function WPVIP\SSO\Login\replace_upstream_link;
 
@@ -85,7 +84,7 @@ class LoginChooserTest extends TestCase {
 		$this->forced();
 		VIP_SSO_Test_Idps::request( '', array(), null, 'wp-login.php' );
 
-		$this->assertNull( $this->redirect_of( 'WPVIP\\SSO\\Login\\redirect_forced_login_to_chooser' ) );
+		$this->assertNull( $this->redirect_of( static fn() => redirect_to_chooser( 'https://example.com/wp-admin/' ) ) );
 	}
 
 	// ---- several offered: one button per IdP ----
@@ -167,99 +166,98 @@ class LoginChooserTest extends TestCase {
 	}
 
 	// ---- where a start with no named IdP goes ----
+	// 214's gates refuse such a start at template_redirect 8 and wp_authenticate 2
+	// and fire vip_sso_idp_choice_needed first; the chooser takes it there.
 
-	public function test_forced_wp_login_with_several_offered_redirects_to_the_chooser(): void {
+	public function test_the_login_endpoint_with_no_key_reaches_the_chooser_through_the_real_gate(): void {
+		$this->two_idps();
+		replace_upstream_link();
+		VIP_SSO_Test_Idps::request( 'login' );
+
+		$this->assertSame( chooser_url(), $this->redirect_of( 'WPVIP\\SSO\\Security\\refuse_unavailable_idp' ) );
+	}
+
+	public function test_forced_wp_login_with_no_key_reaches_the_chooser_through_the_real_gate(): void {
 		$this->two_idps();
 		$this->forced();
+		replace_upstream_link();
 		VIP_SSO_Test_Idps::request( '', array(), null, 'wp-login.php' );
 
-		$this->assertSame( chooser_url(), $this->redirect_of( 'WPVIP\\SSO\\Login\\redirect_forced_login_to_chooser' ) );
+		$this->assertSame( chooser_url(), $this->redirect_of( 'WPVIP\\SSO\\Security\\refuse_unavailable_idp_at_login' ) );
 	}
 
-	/** @dataProvider forced_cases_that_do_not_redirect */
-	public function test_forced_cases_that_never_reach_the_chooser( string $case ): void {
-		$this->two_idps();
-		$this->forced();
-		VIP_SSO_Test_Idps::request( '', 'named' === $case ? array( Idps\QUERY_ARG => 'brand-b' ) : array(), null, 'wp-login.php' );
-		$args = array();
-
-		if ( 'credentials' === $case ) {
-			$args = array( 'alice', 'secret' );
-		} elseif ( 'post_log' === $case ) {
-			$_POST['log'] = 'alice';
-		} elseif ( 'killed' === $case ) {
-			remove_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' );
-		} elseif ( 'filter_chose' === $case ) {
-			add_filter( 'vip_sso_sign_in_idp', static fn() => 'brand-b', 10, 3 );
-		} elseif ( 'not_forced' === $case ) {
-			$GLOBALS['__wp_filters'] = array();
-		}
-
-		try {
-			$this->assertNull( $this->redirect_of( static fn() => redirect_forced_login_to_chooser( ...$args ) ), $case );
-		} finally {
-			unset( $_POST['log'] );
-		}
-	}
-
-	public static function forced_cases_that_do_not_redirect(): array {
-		return array(
-			'a named IdP'                                  => array( 'named' ),
-			'a credential attempt'                         => array( 'credentials' ),
-			'a posted log field'                           => array( 'post_log' ),
-			'upstream unhooked (kill switch, VIP Support)' => array( 'killed' ),
-			'the sign-in rule chose'                       => array( 'filter_chose' ),
-			'not forced'                                   => array( 'not_forced' ),
-		);
-	}
-
-	public function test_a_named_unknown_key_is_left_for_the_refusal_not_the_chooser(): void {
-		$this->two_idps();
-		$this->forced();
-		VIP_SSO_Test_Idps::request( '', array( Idps\QUERY_ARG => 'nope' ), null, 'wp-login.php' );
-
-		$this->assertNull( $this->redirect_of( 'WPVIP\\SSO\\Login\\redirect_forced_login_to_chooser' ) );
-		$this->assertSame( 'idp_unknown', Idps\refusal() );
-	}
-
-	public function test_the_login_endpoint_with_no_key_redirects_to_the_chooser_forced_or_not(): void {
+	public function test_the_redirect_carries_the_redirect_the_gate_passes(): void {
 		$this->two_idps();
 		VIP_SSO_Test_Idps::request( 'login' );
 
-		$this->assertSame( chooser_url(), $this->redirect_of( 'WPVIP\\SSO\\Login\\redirect_login_endpoint_to_chooser' ) );
+		$this->assertSame( chooser_url( 'https://example.com/after/' ), $this->redirect_of( static fn() => redirect_to_chooser( 'https://example.com/after/' ) ) );
 	}
 
-	public function test_the_login_endpoint_with_a_key_or_a_posted_response_does_not_redirect(): void {
+	/** @dataProvider cases_that_do_not_redirect */
+	public function test_cases_that_are_left_to_the_gate_to_refuse( string $case ): void {
 		$this->two_idps();
-		VIP_SSO_Test_Idps::request( 'login', array( Idps\QUERY_ARG => 'brand-b' ) );
-		$this->assertNull( $this->redirect_of( 'WPVIP\\SSO\\Login\\redirect_login_endpoint_to_chooser' ) );
+		VIP_SSO_Test_Idps::request( 'login', 'named' === $case ? array( Idps\QUERY_ARG => 'brand-b' ) : array() );
 
-		Idps\reset_request_state();
-		VIP_SSO_Test_Idps::request( 'login', array(), VIP_SSO_Test_Idps::saml_response( array( 'x' ) ) );
-		$this->assertNull( $this->redirect_of( 'WPVIP\\SSO\\Login\\redirect_login_endpoint_to_chooser' ) );
-	}
-
-	public function test_a_signed_in_user_is_not_redirected(): void {
-		$this->two_idps();
-		$this->forced();
-		VIP_SSO_Test_Idps::request( '', array(), null, 'wp-login.php' );
-		$GLOBALS['__wp_current_user_id'] = 1;
+		if ( 'credentials' === $case ) {
+			$_POST['log'] = 'alice';
+		} elseif ( 'password' === $case ) {
+			$_POST['pwd'] = 'secret';
+		} elseif ( 'response' === $case ) {
+			$_POST['SAMLResponse'] = 'x';
+		} elseif ( 'signed_in' === $case ) {
+			$GLOBALS['__wp_current_user_id'] = 1;
+		} elseif ( 'filter_chose' === $case ) {
+			add_filter( 'vip_sso_sign_in_idp', static fn() => 'brand-b', 10, 3 );
+		} elseif ( 'killed' === $case ) {
+			putenv( 'VIP_SAML_KILL_SWITCH=1' );
+		} elseif ( 'unknown' === $case ) {
+			VIP_SSO_Test_Idps::request( 'login', array( Idps\QUERY_ARG => 'nope' ) );
+		}
 
 		try {
-			$this->assertNull( $this->redirect_of( 'WPVIP\\SSO\\Login\\redirect_forced_login_to_chooser' ) );
+			$this->assertNull( $this->redirect_of( static fn() => redirect_to_chooser( 'https://example.com/wp-admin/' ) ), $case );
 		} finally {
+			unset( $_POST['log'], $_POST['pwd'], $_POST['SAMLResponse'] );
 			$GLOBALS['__wp_current_user_id'] = 0;
+			putenv( 'VIP_SAML_KILL_SWITCH' );
 		}
 	}
 
-	// ---- hook order ----
+	public static function cases_that_do_not_redirect(): array {
+		return array(
+			'a named IdP'              => array( 'named' ),
+			'an unknown key (refused)' => array( 'unknown' ),
+			'a posted log field'       => array( 'credentials' ),
+			'a posted pwd field'       => array( 'password' ),
+			'a posted SAMLResponse'    => array( 'response' ),
+			'a signed-in user'         => array( 'signed_in' ),
+			'the sign-in rule chose'   => array( 'filter_chose' ),
+			'the kill switch'          => array( 'killed' ),
+		);
+	}
 
-	public function test_the_redirects_run_at_8_ahead_of_the_starts_at_9(): void {
+	public function test_a_signed_in_user_asking_for_reauth_gets_the_chooser(): void {
+		$this->two_idps();
+		VIP_SSO_Test_Idps::request( '', array(), null, 'wp-login.php' );
+		$GLOBALS['__wp_current_user_id'] = 1;
+		$_REQUEST['reauth']              = '1';
+
+		try {
+			$this->assertSame( chooser_url( 'https://example.com/wp-admin/' ), $this->redirect_of( static fn() => redirect_to_chooser( 'https://example.com/wp-admin/' ) ) );
+		} finally {
+			$GLOBALS['__wp_current_user_id'] = 0;
+			unset( $_REQUEST['reauth'] );
+		}
+	}
+
+	// ---- hook registration ----
+
+	public function test_the_chooser_hooks_in_on_the_gates_action_and_no_start_hook_is_added(): void {
 		replace_upstream_link();
 
-		$this->assertContains( 'WPVIP\\SSO\\Login\\redirect_forced_login_to_chooser', $GLOBALS['__wp_filters']['wp_authenticate'][8] ?? array() );
-		$this->assertContains( 'WPVIP\\SSO\\Login\\redirect_login_endpoint_to_chooser', $GLOBALS['__wp_filters']['wpsimplesaml_action_login'][8] ?? array() );
+		$this->assertContains( 'WPVIP\\SSO\\Login\\redirect_to_chooser', $GLOBALS['__wp_filters']['vip_sso_idp_choice_needed'][10] ?? array() );
 		$this->assertContains( 'WPVIP\\SSO\\Login\\render_chooser', $GLOBALS['__wp_filters']['login_form_vip-sso-choose'][10] ?? array() );
-		$this->assertSame( 2, $GLOBALS['__wp_action_args']['wp_authenticate']['WPVIP\\SSO\\Login\\redirect_forced_login_to_chooser'] );
+		$this->assertArrayNotHasKey( 'wp_authenticate', $GLOBALS['__wp_filters'], 'Nothing of ours rides the start hooks: the gates run first.' );
+		$this->assertArrayNotHasKey( 'wpsimplesaml_action_login', $GLOBALS['__wp_filters'] );
 	}
 }
