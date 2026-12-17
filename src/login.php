@@ -68,13 +68,14 @@ function replace_upstream_link(): void {
 	add_filter( 'login_message', __NAMESPACE__ . '\\render_link' );
 	add_action( 'login_enqueue_scripts', __NAMESPACE__ . '\\enqueue_layout_css' );
 
-	// The chooser (plan 0.17.0 section 3.4, D16). Both redirects run at 8,
-	// ahead of the start gates and the bound and managed starts at 9: they
-	// only redirect, write nothing and start nothing, so no start path skips
-	// a gate. Several IdPs offered and none named is the only case they act on.
+	// The chooser (plan 0.17.0 section 3.4, D16). Starts that name no IdP are
+	// refused by src/sign-in-binding.php at template_redirect 8 and
+	// wp_authenticate 2, before anything of ours at a later priority could run;
+	// just before refusing, that gate fires `vip_sso_idp_choice_needed`, and the
+	// chooser takes the request there. The redirect starts nothing and writes
+	// nothing, and a request this does not end is refused as before.
 	add_action( 'login_form_' . CHOOSER_ACTION, __NAMESPACE__ . '\\render_chooser' );
-	add_action( 'wp_authenticate', __NAMESPACE__ . '\\redirect_forced_login_to_chooser', 8, 2 );
-	add_action( 'wpsimplesaml_action_login', __NAMESPACE__ . '\\redirect_login_endpoint_to_chooser', 8 );
+	add_action( 'vip_sso_idp_choice_needed', __NAMESPACE__ . '\\redirect_to_chooser' );
 }
 
 /**
@@ -181,72 +182,41 @@ function sign_in_text( string $label ): string {
 /**
  * The chooser page's URL, carrying the post-login redirect.
  *
+ * @param string $redirect Where the user lands after sign-in ('' reads the request's).
  * @return string
  */
-function chooser_url(): string {
+function chooser_url( string $redirect = '' ): string {
 	return add_query_arg(
 		'redirect_to',
-		rawurlencode( \HumanMade\SimpleSaml\get_redirection_url() ),
+		rawurlencode( '' === $redirect ? \HumanMade\SimpleSaml\get_redirection_url() : $redirect ),
 		add_query_arg( 'action', CHOOSER_ACTION, wp_login_url() )
 	);
 }
 
 /**
- * Send a start that named no IdP, with several offered and no
- * `vip_sso_sign_in_idp` rule choosing, to the chooser. A redirect only: the
- * chooser's links are the starts, and each goes through every start gate.
- * Not for a signed-in user (upstream redirects them; `reauth` asks for a new
- * sign-in).
+ * `vip_sso_idp_choice_needed`: a start named no IdP, several are offered and
+ * no `vip_sso_sign_in_idp` rule chose. Send it to the chooser and end the
+ * request. Returns, so the gate refuses as it would have, for a credential
+ * attempt, a signed-in user (unless `reauth` asks for a new sign-in), a posted
+ * response, the kill switch, and any request that is not the chooser's case.
  *
+ * @param string $redirect Where the user lands after sign-in.
  * @return void
  */
-function redirect_to_chooser(): void {
-	if ( ( is_user_logged_in() && empty( $_REQUEST['reauth'] ) ) || ! \WPVIP\SSO\Idps\needs_choice() ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core's own wp-login.php flag, presence check.
+function redirect_to_chooser( $redirect = '' ): void {
+	// phpcs:disable WordPress.Security.NonceVerification -- presence checks only; core's own wp-login.php fields and flag.
+	if (
+		\WPVIP\SSO\kill_switch_on()
+		|| isset( $_POST['SAMLResponse'] ) || isset( $_POST['log'] ) || isset( $_POST['pwd'] )
+		|| ( is_user_logged_in() && empty( $_REQUEST['reauth'] ) )
+		|| ! \WPVIP\SSO\Idps\needs_choice()
+	) {
 		return;
 	}
+	// phpcs:enable WordPress.Security.NonceVerification
 
-	wp_safe_redirect( chooser_url() );
+	wp_safe_redirect( chooser_url( is_string( $redirect ) ? $redirect : '' ) );
 	exit;
-}
-
-/**
- * `wp_authenticate` at 8, ahead of the forced-SSO starts at 9 and upstream's
- * redirect at 10: forced SSO's redirect from wp-login.php goes to the chooser
- * when the site offers several IdPs. Acts only where upstream's redirect
- * would have started a sign-in: forced, upstream's callback still hooked (the
- * kill switch and VIP Support unhook it), and not a credential attempt, which
- * the forced-password refusal handles. One IdP offered: nothing happens here.
- *
- * @param mixed $username Submitted username (wp_signon() passes it).
- * @param mixed $password Submitted password.
- * @return void
- */
-function redirect_forced_login_to_chooser( $username = '', $password = '' ): void {
-	if ( false === has_action( 'wp_authenticate', 'HumanMade\\SimpleSaml\\authenticate_with_sso' ) || ! apply_filters( 'wpsimplesaml_force', false ) ) {
-		return;
-	}
-
-	// phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only, as the forced start's own.
-	if ( ( is_string( $username ) && '' !== $username ) || ( is_string( $password ) && '' !== $password ) || isset( $_POST['log'] ) || isset( $_POST['pwd'] ) ) {
-		return;
-	}
-
-	redirect_to_chooser();
-}
-
-/**
- * `wpsimplesaml_action_login` at 8, ahead of the bound and managed starts at
- * 9: `/sso/login/` with no IdP named goes to the chooser, on forced and
- * unforced sites alike (a start with no IdP would otherwise have nowhere to go).
- *
- * @return void
- */
-function redirect_login_endpoint_to_chooser(): void {
-	if ( isset( $_POST['SAMLResponse'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; the response handlers own the value.
-		return;
-	}
-
-	redirect_to_chooser();
 }
 
 /**
