@@ -103,6 +103,25 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		$GLOBALS['__saml_instance'] = false;
 		unset( $GLOBALS['vip_simple_saml_authenticating'] );
 
+		// The two-factor layer's per-request state, the cookie jar its challenge
+		// reads, the Two Factor shim's state and the test knobs (src/two-factor.php).
+		unset(
+			$GLOBALS['vip_sso_2fa_hold'],
+			$GLOBALS['vip_sso_2fa_completing'],
+			$GLOBALS['vip_sso_refused_sessions'],
+			$GLOBALS['vip_sso_cookie_tokens'],
+			$GLOBALS['__wp_setcookie_fails'],
+			$GLOBALS['__two_factor'],
+			$GLOBALS['__is_ssl'],
+			$GLOBALS['__wp_auth_cookies_sent'],
+			$GLOBALS['__two_factor_no_class']
+		);
+		$_COOKIE  = [];
+		$_POST    = [];
+		$_GET     = [];
+		$_REQUEST = [];
+		unset( $_SERVER['REQUEST_METHOD'] );
+
 		// The role definitions. PreflightTest's throwing-role-lookup case sets
 		// one to an object and several classes add roles without putting the
 		// table back; a class that snapshots the table in setUpBeforeClass()

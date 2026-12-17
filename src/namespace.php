@@ -63,6 +63,9 @@ function config_key_map() {
 		'VIP_SAML_REJECT_UNSOLICITED'         => 'reject_unsolicited',
 		'VIP_SAML_REFUSE_JETPACK_USER_TOKENS' => 'refuse_jetpack_user_tokens',
 		'VIP_SAML_SUBJECT_ATTRIBUTE'          => 'subject_attribute',
+		'VIP_SAML_REQUIRE_2FA'                => 'require_2fa',
+		'VIP_SAML_2FA_SCOPE'                  => 'two_factor_scope',
+		'VIP_SAML_2FA_UNENROLLED'             => 'two_factor_unenrolled',
 	);
 }
 
@@ -266,7 +269,9 @@ function bootstrap() {
 	// Platform 2FA: VIP exempts the whole site from forced two-factor when
 	// upstream has a config; narrow that to sessions that came through SAML.
 	add_filter( 'wpsimplesaml_match_user', __NAMESPACE__ . '\\Security\\note_saml_authentication', 1 );
-	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag' );
+	add_filter( 'attach_session_information', __NAMESPACE__ . '\\Security\\attach_saml_session_flag', 10, 2 );
+	// Opt-in WordPress two-factor after SAML sign-in (VIP_SAML_REQUIRE_2FA).
+	TwoFactor\bootstrap();
 	// Per-site mode: a forced site refuses a session SAML did not start on
 	// that site. Late, after core's cookie check at 20.
 	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\Security\\record_authenticating_cookie', 10, 2 );
@@ -806,6 +811,11 @@ function config_source_value( $name ) {
  *   may turn it off but never on; a sourced on is refused.
  * - VIP_SAML_REQUIRE_AES_GCM: on only. A sourced off would
  *   re-admit AES-CBC content encryption once the site required AES-GCM.
+ * - VIP_SAML_REQUIRE_2FA: on only. A sourced off would lift the second
+ *   factor the site chose.
+ * - VIP_SAML_2FA_SCOPE and VIP_SAML_2FA_UNENROLLED: the strictest value
+ *   only (`all`, `refuse`). A sourced `admins` or `enroll` would narrow or
+ *   soften the requirement.
  */
 const ONE_WAY_SOURCE_SETTINGS = array(
 	'VIP_SAML_WANT_ASSERTIONS_SIGNED',
@@ -817,6 +827,9 @@ const ONE_WAY_SOURCE_SETTINGS = array(
 	'VIP_SAML_WANT_ASSERTIONS_ENCRYPTED',
 	'VIP_SAML_ALLOW_VIP_SUPPORT',
 	'VIP_SAML_REQUIRE_AES_GCM',
+	'VIP_SAML_REQUIRE_2FA',
+	'VIP_SAML_2FA_SCOPE',
+	'VIP_SAML_2FA_UNENROLLED',
 );
 
 /**
@@ -885,6 +898,14 @@ function refuses_source_value( $name, $value ) {
 	// one of those chose either. Nothing to refuse, no audit line.
 	if ( 'VIP_SAML_WANT_ASSERTIONS_SIGNED' === $name ) {
 		return false;
+	}
+
+	// Two modes whose strict value is the default: a source may supply that
+	// one (it changes nothing) and no other.
+	if ( 'VIP_SAML_2FA_SCOPE' === $name || 'VIP_SAML_2FA_UNENROLLED' === $name ) {
+		$strict = 'VIP_SAML_2FA_SCOPE' === $name ? 'all' : 'refuse';
+
+		return ! is_scalar( $value ) || strtolower( trim( (string) $value ) ) !== $strict;
 	}
 
 	// Off only: on is the refused direction. Anything env_bool() would read as
@@ -1096,6 +1117,7 @@ const BOOLEAN_SETTINGS = array(
 	'VIP_SAML_ADD_USERS_TO_SITE',
 	'VIP_SAML_HIDE_LOGIN_LINK',
 	'VIP_SAML_ALLOW_VIP_SUPPORT',
+	'VIP_SAML_REQUIRE_2FA',
 );
 
 /**
