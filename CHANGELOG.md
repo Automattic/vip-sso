@@ -15,7 +15,6 @@ VIP SSO can now be turned on and configured from the VIP Dashboard, through the 
 
 - `VIP_SAML_ALLOWED_HOSTS` accepts a list when it comes from `VIP_SSO_CONFIG`, which is how the Dashboard's list field delivers it. A constant or environment variable is still a comma-separated string.
 - README, DESIGN, the configuration reference and the security review describe the Dashboard route, including that Dashboard settings take precedence over `VIP_SAML_*` constants, that a `VIP_SSO_CONFIG` in `vip-config.php` replaces the Dashboard's, and where the SP private key is stored when the Dashboard's secret field delivers it.
-
 - CI runs the e2e suite on WordPress 6.9 and the latest release, pulls the pinned Shibboleth IdP image before the run (CI e2e had stopped there since that instance was added), and passes `composer audit` with the seven documented xmlseclibs 3.x advisories listed by ID in `config.audit.ignore`. Any other advisory still fails the build.
 
 ### Deprecated
