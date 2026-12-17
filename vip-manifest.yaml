@@ -1,0 +1,207 @@
+# Handoff manifest for VIP SSO (manifest version 2).
+#
+# The platform derives the config and loaded constants from the slug:
+# slug `sso` gives VIP_SSO_CONFIG and VIP_SSO_LOADED, the names the plugin has
+# read and defined since 0.9. The folder stays vip-sso, the name the release
+# zip and vip-go-mu-plugins-ext use.
+#
+# Left out of the form on purpose (constants or environment variables only):
+# - VIP_SAML_KILL_SWITCH: must stay flippable when delivered config is broken.
+# - VIP_SAML_IDP_METADATA_XML_PATH: a file in the site's repo, not a value.
+# - The escape hatches VIP_SAML_ALLOW_SHA1, VIP_SAML_ALLOW_MISSING_AUDIENCE,
+#   VIP_SAML_ALLOW_UNAUTHENTICATED_CBC and VIP_SAML_SUBJECT_ATTRIBUTE: turning
+#   one on should take a reviewed code change, not a checkbox.
+#
+# tests/ManifestTest.php keeps this file and config_key_map() in step.
+# Check with: npx @automattic/vip-integration validate
+
+manifest_version: 2
+manifest_kind: vip-integration-handoff
+
+integration:
+  slug: sso
+  display_name: VIP SSO
+  summary: SAML 2.0 single sign-on for wp-admin, with role mapping from identity provider groups and per-site settings on multisite.
+  partner:
+    name: WordPress VIP
+    support_contact: https://github.com/Automattic/vip-sso/issues
+
+documentation:
+  public_url: https://github.com/Automattic/vip-sso#readme
+  support_url: https://github.com/Automattic/vip-sso/blob/main/docs/CONFIGURATION.md
+
+runtime:
+  wordpress_plugin:
+    folder: vip-sso
+    entry_file: vip-sso.php
+    php_namespace: 'WPVIP\SSO'
+    scope: network
+
+runtime_config:
+  fields:
+    # Identity provider
+    - key: idp_entity_id
+      label: Identity provider entity ID
+      type: string
+      required: false
+      help: The issuer your identity provider puts in its responses. Not needed when the metadata XML is pasted on the settings screen.
+      example: https://idp.example.com/saml/metadata
+    - key: idp_sso_url
+      label: Identity provider sign-in URL
+      type: url
+      required: false
+      help: Where users are sent to sign in (HTTP-Redirect binding).
+      example: https://idp.example.com/saml/sso
+    - key: idp_slo_url
+      label: Identity provider single logout URL
+      type: url
+      required: false
+      help: Enables single logout in both directions. Leave empty to turn single logout off.
+    - key: idp_cert
+      label: Identity provider signing certificate
+      type: text
+      required: false
+      help: The PEM certificate the identity provider signs with.
+    - key: idp_cert_new
+      label: Second signing certificate (rotation)
+      type: text
+      required: false
+      help: The identity provider's next certificate while it rotates. Both are accepted until you remove the old one.
+    # Service provider
+    - key: sp_entity_id
+      label: Service provider entity ID
+      type: string
+      required: false
+      help: Overrides the entity ID this site sends. Defaults to the site's SSO metadata URL.
+    - key: sp_cert
+      label: Service provider certificate
+      type: text
+      required: false
+      help: PEM certificate. With the private key, sign-in requests are signed and encrypted assertions can be read.
+    - key: sp_key
+      label: Service provider private key
+      type: secret
+      required: false
+      help: PEM private key that pairs with the service provider certificate. Stored encrypted.
+    - key: sign_requests
+      label: Sign sign-in requests
+      type: boolean
+      default: true
+      help: Signs requests when the service provider certificate and key are set.
+    - key: nameid_format
+      label: NameID format
+      type: string
+      required: false
+      help: The NameID format the sign-in request asks for. Leave empty to let the identity provider choose.
+      example: urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress
+    - key: requested_authn_context
+      label: Requested authentication context
+      type: string
+      required: false
+      help: Empty asks for none. "default" asks for PasswordProtectedTransport, or give a comma-separated list of class URIs.
+    # Sign-in behavior
+    - key: force
+      label: Force SSO
+      type: boolean
+      default: false
+      help: wp-login.php sends everyone to the identity provider.
+    - key: hide_login_link
+      label: Hide the SSO login link
+      type: boolean
+      default: false
+      help: Hides the SSO link on the login screen when SSO is not forced.
+    - key: allow_vip_support
+      label: Allow VIP Support password sign-in
+      type: boolean
+      default: true
+      help: Lets VIP Support sign in with a password through the Automattic proxy while SSO is forced.
+    - key: reject_unsolicited
+      label: Refuse unsolicited sign-in responses
+      type: boolean
+      default: false
+      help: Stops login CSRF. Turns off sign-in started from the identity provider's dashboard.
+    - key: refuse_jetpack_user_tokens
+      label: Refuse Jetpack user tokens
+      type: boolean
+      default: false
+      help: Refuses Jetpack requests signed for a user's linked WordPress.com account, as forced SSO does.
+    - key: identity_binding
+      label: Identity binding
+      type: enum
+      values: [strict, first-login, off]
+      default: strict
+      help: How an account is tied to the identity provider identity that signed in to it. strict needs an operator bind for administrator-level accounts.
+    # Signatures and encryption
+    - key: want_assertions_signed
+      label: Signature mode
+      type: enum
+      values: [covering, assertion]
+      default: covering
+      help: covering accepts a signature on the response or the assertion when it covers the one assertion. assertion requires the assertion itself to be signed.
+    - key: want_messages_signed
+      label: Require signed messages
+      type: boolean
+      default: false
+      help: Requires the identity provider to sign whole messages (sign-in responses and logout messages).
+    - key: want_assertions_encrypted
+      label: Require encrypted assertions
+      type: boolean
+      default: false
+      help: Needs the service provider certificate and key.
+    - key: require_aes_gcm
+      label: Require AES-GCM encryption
+      type: boolean
+      default: false
+      help: Refuses encrypted assertions that are not AES-GCM.
+    # Users and roles
+    - key: manage_roles
+      label: Manage roles from the identity provider
+      type: boolean
+      default: false
+      help: Applies the role map on every sign-in.
+    - key: role_attribute
+      label: Group attribute
+      type: string
+      required: false
+      help: The SAML attribute that carries the user's group names.
+      example: groups
+    - key: role_map
+      label: Role map (JSON)
+      type: text
+      required: false
+      help: 'A JSON object from identity provider group to WordPress role or roles, for example {"CMS-Editors": "editor"}.'
+    - key: default_role
+      label: Default role
+      type: string
+      required: false
+      help: The role for a user whose groups match nothing in the role map.
+      example: subscriber
+    - key: attribute_map
+      label: Profile attribute map (JSON)
+      type: text
+      required: false
+      help: 'A JSON object from profile field to SAML attribute name, for example {"email": "mail"}.'
+    # Multisite
+    - key: network_mode
+      label: Network mode
+      type: boolean
+      default: true
+      help: One identity provider and one settings screen for the whole network. Turn off for per-site identity providers.
+    - key: add_users_to_site
+      label: Add users to the sites they visit
+      type: boolean
+      default: false
+      help: Multisite only. Adds a signed-in SSO user to a network site when they visit it.
+    - key: allowed_hosts
+      label: Extra sign-in hosts
+      type: list
+      required: false
+      items:
+        type: string
+      help: Extra hosts sign-in may hand off to, besides the network's own sites.
+
+release:
+  plugin_version: 0.16.0
+  version_strategy: latest
+  migration_required: false
+  changelog: Adds the version 2 handoff manifest, so VIP SSO can be configured from the VIP Dashboard through the generic integration loader.

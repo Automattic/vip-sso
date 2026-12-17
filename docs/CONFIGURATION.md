@@ -9,6 +9,7 @@ This guide has moved to the pages for administrators in [docs/guides/](guides/RE
 - [Force SSO](guides/force-sso.md)
 - [Signing, encryption, and certificate rotation](guides/certificates.md)
 - [Kill switch](guides/kill-switch.md)
+- [Configure VIP SSO from the VIP Dashboard](guides/vip-dashboard.md)
 - [Configuration reference](guides/configuration-reference.md): every `VIP_SAML_*` constant, `VIP_SSO_CONFIG`, and the order of precedence
 - [VIP SSO WP-CLI commands](guides/wp-cli.md)
 - [Troubleshoot VIP SSO](guides/troubleshooting.md)

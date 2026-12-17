@@ -11,7 +11,7 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 ## Trust boundaries
 
 - **The identity provider** is trusted to authenticate people and to sign what it asserts. Attributes and group claims are used only after the signature has been verified.
-- **Operators** configure the plugin through constants, `VIP_SSO_CONFIG`, environment variables, WP-CLI and the network settings screen. These are trusted paths.
+- **Operators** configure the plugin through constants, `VIP_SSO_CONFIG`, environment variables, WP-CLI and the network settings screen. These are trusted paths. On the VIP Platform, the VIP Dashboard's integration settings are another: the platform writes them into `VIP_SSO_CONFIG`, so whoever can edit the integration in the Dashboard (organization admins) can override a `VIP_SAML_*` constant in code, just as `VIP_SSO_CONFIG` always could. A `VIP_SSO_CONFIG` defined in `vip-config.php` takes the platform's place entirely. The Dashboard form has no field for the kill switch or the four escape hatches (`allow_sha1`, `allow_missing_audience`, `allow_unauthenticated_cbc`, `subject_attribute`), so turning one on still takes code or an environment variable.
 - **Site code** (plugins, themes, mu-plugins) can already do anything on a WordPress site. Filters it adds are treated as trusted code, with the exceptions listed under "Configuration sources" below.
 - **Everything else is untrusted:** the posted SAML message, the browser, request headers, and, in per-site mode on a multisite, a sub-site administrator.
 
@@ -39,7 +39,7 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 
 **Managed service provider keys.** When the operator supplies no keypair, the plugin generates separate RSA-3072 keys for signing and for decryption, sealed with libsodium under a key derived from the site's salts and stored in non-autoloaded options. The decryption key never signs, the signing key never decrypts, and an operator keypair always takes precedence.
 
-**Secrets and logs.** No private key, token, certificate body, NameID, assertion or email address is written to the audit log or shown in status output. Refusals show one uniform message; the reason goes only to the audit log as a fixed code.
+**Secrets and logs.** The SP private key can be delivered by the VIP Dashboard's secret field: stored encrypted by the platform and written into the site's configuration file as part of `VIP_SSO_CONFIG`, so it is on the web server's disk the way a key in `vip-config.php` is. VIP SSO reads it from memory and never stores it. No private key, token, certificate body, NameID, assertion or email address is written to the audit log or shown in status output. Refusals show one uniform message; the reason goes only to the audit log as a fixed code.
 
 **Database access.** Only `src/store.php` touches the database directly, with prepared statements on the plugin's own tables. A test pins the exact list of statements.
 

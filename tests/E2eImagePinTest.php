@@ -13,14 +13,40 @@ class E2eImagePinTest extends TestCase {
 
 	private const DIGEST = '/@sha256:[0-9a-f]{64}$/';
 
+	/**
+	 * `${NAME:-default}` resolves to its default: the pin the suite runs when
+	 * nothing overrides it. An override (WP_IMAGE in CI) is checked on its own
+	 * in test_ci_image_overrides_are_pinned_by_digest().
+	 */
+	private function resolve( string $value ): string {
+		return preg_match( '/^\$\{[A-Z0-9_]+:-(.+)\}$/', $value, $m ) ? $m[1] : $value;
+	}
+
 	/** @return array<string, string> anchor name => scalar value */
 	private function anchors( string $yaml ): array {
 		preg_match_all( '/^\s*[\w-]+:\s*&([\w-]+)\s+(\S+)\s*$/m', $yaml, $m, PREG_SET_ORDER );
 		$anchors = [];
 		foreach ( $m as $match ) {
-			$anchors[ $match[1] ] = trim( $match[2], '\'"' );
+			$anchors[ $match[1] ] = $this->resolve( trim( $match[2], '\'"' ) );
 		}
 		return $anchors;
+	}
+
+	/**
+	 * The CI matrix runs the e2e suite on other WordPress images through
+	 * WP_IMAGE. Each one is pinned by digest too; empty means the compose pin.
+	 */
+	public function test_ci_image_overrides_are_pinned_by_digest(): void {
+		$ci = (string) file_get_contents( dirname( __DIR__ ) . '/.github/workflows/ci.yml' );
+
+		preg_match_all( '/^\s*wp-image:\s*\'?([^\'\s]*)\'?\s*$/m', $ci, $m );
+		$this->assertNotEmpty( $m[1], 'the e2e job declares its WordPress images' );
+		foreach ( $m[1] as $image ) {
+			if ( '' === $image ) {
+				continue;
+			}
+			$this->assertMatchesRegularExpression( self::DIGEST, $image, "ci.yml wp-image $image is not pinned by digest" );
+		}
 	}
 
 	/** @return array<int, string> line number => resolved image reference */
@@ -31,7 +57,7 @@ class E2eImagePinTest extends TestCase {
 			if ( ! preg_match( '/^\s*image:\s*(\S+)\s*(#.*)?$/', $line, $m ) ) {
 				continue;
 			}
-			$value = trim( $m[1], '\'"' );
+			$value = $this->resolve( trim( $m[1], '\'"' ) );
 			if ( '*' === $value[0] ) {
 				$name = substr( $value, 1 );
 				$this->assertArrayHasKey( $name, $anchors, 'line ' . ( $i + 1 ) . ': image alias *' . $name . ' has no scalar anchor' );

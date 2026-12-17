@@ -72,7 +72,7 @@ VIP SSO prefers the constants and `VIP_SSO_CONFIG`. VIP SSO reads them itself an
 Two surfaces, one precedence rule:
 
 1. **Settings screens (default).** Upstream's SSO Configuration section (IdP metadata paste, SSO status, validation panel) plus this package's VIP SSO section (role mapping table, profile attributes, multisite behavior) on the same page: Settings -> General, or Network Settings on multisite.
-2. **Constants / environment variables (optional).** Any value can be pinned with a `VIP_SAML_*` constant in `vip-config.php`, the `VIP_SSO_CONFIG` array, or a server environment variable. VIP Dashboard environment variables are read with `vip_get_env_var()` and cannot use the reserved `VIP_` prefix, so each setting also answers to a `WPVIP_SSO_*` name (`VIP_SAML_KILL_SWITCH` -> `WPVIP_SSO_KILL_SWITCH`; see [docs/guides/configuration-reference.md](docs/guides/configuration-reference.md)). Pinned values render locked in the UI with a "managed by environment" note. Secrets (SP private key) are env-only by design.
+2. **Constants / environment variables (optional).** Any value can be pinned with a `VIP_SAML_*` constant in `vip-config.php`, the `VIP_SSO_CONFIG` array, or a server environment variable. VIP Dashboard environment variables are read with `vip_get_env_var()` and cannot use the reserved `VIP_` prefix, so each setting also answers to a `WPVIP_SSO_*` name (`VIP_SAML_KILL_SWITCH` -> `WPVIP_SSO_KILL_SWITCH`; see [docs/guides/configuration-reference.md](docs/guides/configuration-reference.md)). Pinned values render locked in the UI with a "managed by environment" note. Secrets (SP private key) never come from the settings screen: set them in code, as an environment variable, or in the VIP Dashboard's encrypted secret field.
 
 Precedence, highest first: **kill switch > `VIP_SSO_CONFIG` > constants > server env vars > settings screens > defaults.**
 
@@ -86,7 +86,7 @@ The kill switch (the `VIP_SAML_KILL_SWITCH` constant, the `WPVIP_SSO_KILL_SWITCH
 
 ## Distribution
 
-This ships as a standalone WordPress plugin, installed via `docs/INSTALL.md` or the zip from `composer run build` (see Deployment below). It is not distributed through the Integrations Center. Two artifacts from an earlier IC-bound plan are kept because they still do useful work, and no more than that: `integration.json`, the internal config-key reference that `tests/IntegrationContractTest.php` checks against `src/` and `platform/class-vip-sso-integration.php` so a key can't drift between the three, and the `VIP_SSO_CONFIG` single-array config constant. Neither implies Integrations Center packaging. Full reasoning in [docs/DESIGN.md](docs/DESIGN.md).
+VIP SSO installs two ways. As a standalone plugin, from `docs/INSTALL.md` or the zip from `composer run build` (see Deployment below). Or on the VIP Platform as an integration: `vip-manifest.yaml` (handoff manifest version 2, slug `sso`) tells the platform's generic loader where the plugin is and which settings the VIP Dashboard form shows, and the Dashboard delivers them in `VIP_SSO_CONFIG` ([docs/guides/vip-dashboard.md](docs/guides/vip-dashboard.md)). The slug derives `VIP_SSO_CONFIG` and `VIP_SSO_LOADED`, the names the plugin already used, so a copy in a site's repository is detected and never loaded twice. `integration.json` and `platform/class-vip-sso-integration.php` are from the earlier Integrations Center design; the generic loader uses neither, and they will be removed in a later release.
 
 ## What the VIP layer adds
 

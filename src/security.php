@@ -1277,7 +1277,8 @@ function show_login_link( $show ) {
  * Filter callback for `wpsimplesaml_allowed_hosts` - hosts the cross-site
  * (multisite) SSO delegation flow may redirect SAMLResponses to. Upstream
  * already allows network-site hosts and its own UI's whitelist field; this
- * appends any extra hosts from VIP_SAML_ALLOWED_HOSTS (comma-separated).
+ * appends any extra hosts from VIP_SAML_ALLOWED_HOSTS (comma-separated, or a
+ * list when VIP_SSO_CONFIG delivers it).
  *
  * @param array  $allowed_hosts Hosts allowed so far.
  * @param string $host          Host being validated.
@@ -1303,7 +1304,9 @@ function allowed_hosts( $allowed_hosts, $host = '', $url = '' ) { // phpcs:ignor
 
 			return $host ? $host : $entry;
 		},
-		explode( ',', (string) $extra )
+		// A list from VIP_SSO_CONFIG (the Dashboard's list field) or a
+		// comma-separated string from a constant or environment variable.
+		is_array( $extra ) ? array_filter( $extra, 'is_string' ) : explode( ',', (string) $extra )
 	);
 
 	$extra_hosts = array_filter( $extra_hosts );

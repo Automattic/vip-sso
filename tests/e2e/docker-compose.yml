@@ -5,7 +5,8 @@
 # WordPress 7.1 (7.1.0) on PHP 8.2.33, and WP-CLI 2.12.0 on PHP 8.2.33. The
 # tag is a label only; the digest is what Docker pulls. Bump both on
 # purpose, after a green run, as with VIP_MU_PLUGINS_REF in run.sh.
-x-wp-image: &wp-image wordpress:7.1.0-php8.2-apache@sha256:75c755113d8644a08519270d77e0c8bd14b7bea23910e3d165056870093869a2
+# WP_IMAGE overrides it (CI runs the 6.9 floor too); empty or unset means this pin.
+x-wp-image: &wp-image ${WP_IMAGE:-wordpress:7.1.0-php8.2-apache@sha256:75c755113d8644a08519270d77e0c8bd14b7bea23910e3d165056870093869a2}
 # The look-alike IdP's base: the WP-CLI image on PHP 8.4, because SimpleSAMLphp 2.5
 # needs PHP 8.3 or newer and the WordPress images above are on 8.2. Pinned by digest like the rest.
 x-idp-base: &idp-base wordpress:cli-php8.4@sha256:37b7e3ed9b537788756f9b5c6dd8ec7c3f3053ee707abc67c776e453ba8f9e55
