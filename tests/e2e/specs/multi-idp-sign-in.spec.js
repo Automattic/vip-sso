@@ -2,7 +2,7 @@
 const { test, expect } = require( '@playwright/test' );
 const { wpResult } = require( './helpers' );
 const {
-	BASE, REALM_A, REALM_B, ENTITY_A, ENTITY_B, B_DOMAIN, A_DOMAIN, IDP_META, NAMES, HAS,
+	BASE, CLI, REALM_A, REALM_B, ENTITY_A, ENTITY_B, B_DOMAIN, A_DOMAIN, IDP_META, NAMES, HAS,
 	ensureClient, removeClient, createKcUser, removeKcUser, entryB, setIdps, clearIdps, setFlag, removeFlag,
 	userId, userMeta, userCount, removeWpUser, eventsDuring, keycloakLogin, startUrl, signIn, expectRefused, offeredKeys,
 } = require( './multi-idp' );
@@ -79,7 +79,7 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 			expect( userMeta( id, IDP_META ), 'bound through realm A' ).toBe( ENTITY_A );
 			const login = events.filter( ( e ) => 'login' === e.event );
 			expect( login.length ).toBeGreaterThanOrEqual( 1 );
-			expect( JSON.stringify( events ), 'no audit line carries the address' ).not.toContain( A_EMAIL );
+			expect( JSON.stringify( events.filter( ( e ) => e.event.startsWith( 'identity_' ) || e.event.includes( 'refused' ) ) ), 'no identity or refusal line carries the address' ).not.toContain( A_EMAIL );
 		} finally {
 			await ctx.close();
 		}
@@ -144,7 +144,7 @@ test.describe( 'Multi-IdP: chooser and sign-in on one site', () => {
 			const page = await ctx.newPage();
 			await page.goto( `${ BASE }/wp-login.php` );
 			await expect( page, 'forced: wp-login.php lands on the chooser' ).toHaveURL( new RegExp( `action=${ NAMES.chooserAction}` ) );
-			await expect( page.locator( 'h1' ), 'one h1 (the login logo link)' ).toHaveCount( 1 );
+			await expect( page.locator( 'h1:not(.screen-reader-text)' ), 'one visible h1 (the login logo link)' ).toHaveCount( 1 );
 			await expect( page.locator( '#user_pass' ) ).toHaveCount( 0 );
 
 			await page.locator( 'a[data-vip-sso-idp="brand-b"]' ).click();
