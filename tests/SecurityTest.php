@@ -3877,4 +3877,21 @@ class SecurityTest extends TestCase {
 
 		$this->assertTrue( block_alt_auth_when_forced( true ) );
 	}
+
+	/**
+	 * The two-factor refusal texts (TwoFactor\refusal_message()) are fixed text
+	 * that names nothing, so the ACS shows them as written, never the generic
+	 * masked message. Compared whole: a message that only starts with one is masked.
+	 */
+	public function test_the_two_factor_refusal_texts_are_disclosable(): void {
+		foreach ( [ 'unenrolled', 'unavailable' ] as $reason ) {
+			$text = \WPVIP\SSO\TwoFactor\refusal_message( $reason );
+
+			$this->assertContains( $text, \WPVIP\SSO\Security\disclosable_sign_in_refusals(), $reason );
+			$this->assertTrue( \WPVIP\SSO\Security\sign_in_refusal_is_disclosable( $text, false ), $reason );
+			$this->assertTrue( \WPVIP\SSO\Security\sign_in_refusal_is_disclosable( '<p>' . esc_html( $text ) . '</p>', false ), $reason . ' as rendered' );
+			$this->assertFalse( \WPVIP\SSO\Security\sign_in_refusal_is_disclosable( $text, true ), $reason . ': an encrypted response shows only the uniform refusal' );
+			$this->assertFalse( \WPVIP\SSO\Security\sign_in_refusal_is_disclosable( $text . ' Extra detail.', false ), $reason . ': a message that only starts with it is masked' );
+		}
+	}
 }

@@ -845,6 +845,8 @@ function disclosable_sign_in_refusals() {
 		__( 'This sign-in response has already been used. Start the login again.', 'vip-sso' ),
 		__( 'Single sign-on cannot be used to access a VIP Support account.', 'vip-sso' ),
 		__( 'This sign-in could not be matched to an account.', 'vip-sso' ),
+		\WPVIP\SSO\TwoFactor\refusal_message( 'unenrolled' ),
+		\WPVIP\SSO\TwoFactor\refusal_message( 'unavailable' ),
 	);
 }
 

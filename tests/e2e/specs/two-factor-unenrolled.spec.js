@@ -80,21 +80,11 @@ function passState( id ) {
 
 
 /**
- * `wp vip-sso two-factor allow-setup|revoke-setup` as documented. Soft on the command itself:
- * the commands register as `allow_setup` and `revoke_setup` (no @subcommand, src/class-two-factor-cli.php:197, :252;
- * found 2026-12-17). The same step is then done through the plugin's own functions so the rest of the test still runs.
+ * `wp vip-sso two-factor allow-setup|revoke-setup` as documented.
  */
 function passCommand( op, id, extra = '' ) {
 	const result = wpResult( CLI, `vip-sso two-factor ${ op }-setup ${ id } ${ extra }` );
-	expect.soft( result.code, `wp vip-sso two-factor ${ op }-setup works as documented: ${ result.out.slice( 0, 160 ) }` ).toBe( 0 );
-	if ( 0 === result.code ) {
-		return;
-	}
-	if ( 'allow' === op ) {
-		evalJson( CLI, `\\WPVIP\\SSO\\TwoFactorSetup\\grant_pass( ${ id }, 1, 72, 0 ); echo "E2E:true";` );
-	} else {
-		evalJson( CLI, `\\WPVIP\\SSO\\TwoFactorSetup\\revoke_pass( ${ id } ); echo "E2E:true";` );
-	}
+	expect( result.code, `wp vip-sso two-factor ${ op }-setup works as documented: ${ result.out.slice( 0, 160 ) }` ).toBe( 0 );
 }
 
 /** A real SSO sign-in that is expected to be refused at the ACS: the POST to /sso/verify and what it answered. */
@@ -130,7 +120,6 @@ test.afterAll( () => {
 } );
 
 test.describe( '8. refuse mode: a setup pass', () => {
-	// Independent tests: a soft failure in the first (known product findings) must not skip the others.
 	test.describe.configure( { mode: 'default' } );
 
 	test( 'refused without a pass; allowed from the user-edit screen; a one-hour setup session that enrolls; then challenged', async ( { browser, request } ) => {
@@ -145,8 +134,7 @@ test.describe( '8. refuse mode: a setup pass', () => {
 			const page = await refusedContext.newPage();
 			const response = await signInRefused( page, BASE, TARGET );
 			expect( response.status(), 'the ACS refuses an unenrolled user' ).toBe( 403 );
-			// Soft: src/security.php disclosable_sign_in_refusals() does not list the two-factor refusal texts, so the ACS masks them (found 2026-12-17).
-			expect.soft( await response.text(), 'the refusal text reaches the user' ).toContain( REFUSAL );
+					expect( await response.text(), 'the refusal text reaches the user' ).toContain( REFUSAL );
 			expect( await hasLoggedInCookie( refusedContext, BASE ) ).toBe( false );
 			expect( challengeRecord( CLI, ids.target ).exists, 'nothing pending' ).toBe( false );
 		} finally {
@@ -233,9 +221,8 @@ test.describe( '8. refuse mode: a setup pass', () => {
 			const hashBefore = evalJson( CLI, `echo "E2E:" . wp_json_encode( get_userdata( ${ ids.target } )->user_pass );` );
 			const email = await request.post( `${ BASE }/wp-json/wp/v2/users/me`, { headers: rest, maxRedirects: 0, form: { email: NEW_EMAIL } } );
 			const password = await request.post( `${ BASE }/wp-json/wp/v2/users/me`, { headers: rest, maxRedirects: 0, form: { password: 'a-setup-session-test-value-1' } } );
-			// Soft: core's update_item() never checks the WP_Error that rest_pre_insert_user returns, so the plugin's guard answers 200 and changes nothing (found 2026-12-17; the contract says 403 rest_forbidden). The hard assertions are what matters: nothing changed, and the refusal is audited.
-			expect.soft( email.status(), 'REST email change answers 403' ).toBe( 403 );
-			expect.soft( password.status(), 'REST password change answers 403' ).toBe( 403 );
+			expect( email.status(), 'REST email change answers 403' ).toBe( 403 );
+			expect( password.status(), 'REST password change answers 403' ).toBe( 403 );
 			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( get_userdata( ${ ids.target } )->user_email );` ), 'the REST email change did nothing' ).toBe( `${ TARGET }@example.test` );
 			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( get_userdata( ${ ids.target } )->user_pass );` ), 'the REST password change did nothing' ).toBe( hashBefore );
 
@@ -248,9 +235,8 @@ test.describe( '8. refuse mode: a setup pass', () => {
 			await page.locator( '#email' ).fill( NEW_EMAIL );
 			await page.locator( '#submit' ).click();
 			await page.waitForLoadState( 'load' );
-			// Soft: core's own profile email flow (send_confirmation_on_profile_email) parks the address as a pending change and resets it before user_profile_update_errors runs, so the plugin's message never shows (found 2026-12-17).
-			expect.soft( await page.locator( '.error, .notice-error' ).filter( { hasText: 'The email address cannot be changed in a two-factor setup session.' } ).count(), 'the setup-session message shows' ).toBeGreaterThan( 0 );
-			expect.soft( evalJson( CLI, `echo "E2E:" . wp_json_encode( (bool) get_user_meta( ${ ids.target }, "_new_email", true ) );` ), 'no pending email change is parked' ).toBe( false );
+			expect( await page.locator( '.error, .notice-error' ).filter( { hasText: 'The email address cannot be changed in a two-factor setup session.' } ).count(), 'the setup-session message shows' ).toBeGreaterThan( 0 );
+			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( (bool) get_user_meta( ${ ids.target }, "_new_email", true ) );` ), 'no pending email change is parked' ).toBe( false );
 			expect( evalJson( CLI, `echo "E2E:" . wp_json_encode( get_userdata( ${ ids.target } )->user_email );` ), 'the address is unchanged' ).toBe( `${ TARGET }@example.test` );
 
 			// 5. Enroll an authenticator through the real profile UI (Two Factor's own REST route).
