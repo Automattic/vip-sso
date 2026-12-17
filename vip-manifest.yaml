@@ -131,6 +131,24 @@ runtime_config:
       values: [strict, first-login, off]
       default: strict
       help: How an account is tied to the identity provider identity that signed in to it. strict needs an operator bind for administrator-level accounts.
+    # Two-factor after sign-in
+    - key: require_2fa
+      label: Require two-factor after SSO sign-in
+      type: boolean
+      default: false
+      help: No session exists until the user passes WordPress two-factor (the Two Factor plugin VIP loads). Ends current SSO sessions when turned on.
+    - key: two_factor_scope
+      label: Who must have two-factor
+      type: enum
+      values: [all, admins]
+      default: all
+      help: all or users with administrator capabilities. Users who already have a factor are always challenged.
+    - key: two_factor_unenrolled
+      label: Users without two-factor
+      type: enum
+      values: [refuse, enroll]
+      default: refuse
+      help: refuse until an administrator allows setup, or let them sign in to set it up (trust on first use).
     # Signatures and encryption
     - key: want_assertions_signed
       label: Signature mode

@@ -54,6 +54,7 @@ require_once __DIR__ . '/src/store.php';
 require_once __DIR__ . '/src/sp-key.php';
 require_once __DIR__ . '/src/sp-signing-key.php';
 require_once __DIR__ . '/src/security.php';
+require_once __DIR__ . '/src/two-factor.php';
 require_once __DIR__ . '/src/sign-in-binding.php';
 require_once __DIR__ . '/src/audience-binding.php';
 require_once __DIR__ . '/src/covering-signature.php';

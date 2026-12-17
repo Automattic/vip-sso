@@ -1,0 +1,1125 @@
+<?php
+/**
+ * Opt-in WordPress two-factor after SAML sign-in (0.17.0).
+ *
+ * Upstream's sign-on calls wp_set_auth_cookie() directly and never fires
+ * `wp_login`, so the Two Factor plugin VIP loads never sees an SSO sign-in.
+ * With VIP_SAML_REQUIRE_2FA on, this file holds the sign-in until the user
+ * passes one of their Two Factor providers:
+ *
+ * 1. At the ACS the session upstream just created is marked pending
+ *    (hold_session(), on `attach_session_information`), its token is destroyed
+ *    and its cookies are never sent (veto_pending_cookies(), on
+ *    `send_auth_cookies`), and the redirect upstream was about to make is
+ *    replaced by a redirect to this site's wp-login.php?action=vip_sso_2fa
+ *    (redirect_to_challenge(), on `wp_redirect`). There is no cookie to replay.
+ * 2. The challenge (handle_challenge(), `login_form_vip_sso_2fa`) is our own
+ *    page over Two Factor's providers and their checks (process_provider()
+ *    keeps the rate limit and failure count). Only a passed code creates the
+ *    session, carrying the SAML data the ACS would have attached
+ *    (complete()).
+ * 3. should_refuse_session() is the second layer: any session that is SAML,
+ *    on a site that requires the factor, and neither challenged nor
+ *    deliberately exempt is refused wherever the per-site gate runs
+ *    (Security\should_refuse_session()).
+ *
+ * Off by default; then nothing here changes a request. Users without an
+ * accepted factor are handled per 3.5 of the plan: `none`, `setup` (built in
+ * TwoFactorSetup, ticket PA-vip-sso-208) or `refuse`.
+ *
+ * @package WPVIP\SSO
+ */
+
+namespace WPVIP\SSO\TwoFactor;
+
+use function WPVIP\SSO\Security\log_event;
+
+/**
+ * Methods of Two_Factor_Core this code calls. available() requires every one;
+ * a missing one is Two Factor having changed its API under us, and the
+ * requirement then fails closed (3.7).
+ */
+const REQUIRED_API_METHODS = array(
+	'get_available_providers_for_user',
+	'get_provider_for_user',
+	'process_provider',
+	'maybe_show_last_login_failure_notice',
+);
+
+/** Provider keys that never count as a factor: Email (often the same compromised mailbox) and Dummy. */
+const EXCLUDED_PROVIDERS = array( 'Two_Factor_Email', 'Two_Factor_Dummy' );
+
+/** The challenge record (user meta, one per user, latest sign-in wins). */
+const CHALLENGE_META = '_vip_sso_2fa_challenge';
+
+/** The `action` on wp-login.php. */
+const CHALLENGE_ACTION = 'vip_sso_2fa';
+
+/** Seconds a challenge lives: Two Factor's own login nonce lifetime. */
+const CHALLENGE_TTL = 600;
+
+/** Session keys this feature owns. */
+const SESSION_COMPLETE = 'vip_saml_2fa';
+const SESSION_SETUP    = 'vip_saml_2fa_setup';
+const SESSION_PENDING  = 'vip_saml_2fa_pending';
+const SESSION_EXEMPT   = 'vip_saml_2fa_exempt';
+
+/**
+ * Register the hooks. Called from WPVIP\SSO\bootstrap() so a test that loads
+ * the real bootstrap gets the real order.
+ */
+function bootstrap() {
+	add_filter( 'send_auth_cookies', __NAMESPACE__ . '\\veto_pending_cookies', PHP_INT_MAX, 6 );
+	add_filter( 'wp_redirect', __NAMESPACE__ . '\\redirect_to_challenge', PHP_INT_MAX );
+	add_action( 'login_form_' . CHALLENGE_ACTION, __NAMESPACE__ . '\\handle_challenge' );
+}
+
+// --- Settings ----------------------------------------------------------------
+
+/**
+ * Whether the second factor is required after SAML sign-in on this site.
+ * A recognized constant, VIP_SSO_CONFIG key or environment variable decides
+ * either way; an unset or unrecognized one leaves the settings screen value
+ * (`require_2fa`). A config source can only turn it on (ONE_WAY_SOURCE_SETTINGS).
+ *
+ * @return bool
+ */
+function required() {
+	$flag = \WPVIP\SSO\env_flag( 'VIP_SAML_REQUIRE_2FA' );
+
+	if ( null !== $flag ) {
+		return $flag;
+	}
+
+	return true === \WPVIP\SSO\parse_flag( \WPVIP\SSO\setting( 'require_2fa', false ) );
+}
+
+/**
+ * Who must have a second factor: `all` (default) or `admins`.
+ *
+ * @return string
+ */
+function scope() {
+	return enum_setting( 'VIP_SAML_2FA_SCOPE', 'two_factor_scope', array( 'all', 'admins' ), 'all' );
+}
+
+/**
+ * What happens to an in-scope user with no accepted factor: `refuse`
+ * (default) or `enroll`.
+ *
+ * @return string
+ */
+function unenrolled_mode() {
+	return enum_setting( 'VIP_SAML_2FA_UNENROLLED', 'two_factor_unenrolled', array( 'refuse', 'enroll' ), 'refuse' );
+}
+
+/**
+ * One of a fixed list of words from the configuration, else the settings
+ * screen, else the default. A configured value outside the list is ignored
+ * with one `config_value_ignored` line (name only), as every boolean is.
+ *
+ * @param string   $name    VIP_SAML_* name.
+ * @param string   $key     Key in the settings array.
+ * @param string[] $allowed Recognized values, lowercase.
+ * @param string   $fallback Default.
+ * @return string
+ */
+function enum_setting( $name, $key, array $allowed, $fallback ) {
+	$raw = \WPVIP\SSO\env( $name );
+
+	if ( null !== $raw ) {
+		$value = is_scalar( $raw ) ? strtolower( trim( (string) $raw ) ) : '';
+
+		if ( in_array( $value, $allowed, true ) ) {
+			return $value;
+		}
+
+		\WPVIP\SSO\Config\log_once( 'config_value_ignored', \WPVIP\SSO\Config\setting_audit_name( $name ) );
+	}
+
+	$stored = \WPVIP\SSO\setting( $key );
+	$stored = is_string( $stored ) ? strtolower( trim( $stored ) ) : '';
+
+	return in_array( $stored, $allowed, true ) ? $stored : $fallback;
+}
+
+/**
+ * Whether Two Factor is loaded with every method this code calls.
+ *
+ * @return bool
+ */
+function available() {
+	if ( ! class_exists( 'Two_Factor_Core' ) ) {
+		return false;
+	}
+
+	foreach ( REQUIRED_API_METHODS as $method ) {
+		if ( ! method_exists( 'Two_Factor_Core', $method ) ) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
+ * The provider keys that count as a factor for this user (D5): the user's
+ * available Two Factor providers less Email and Dummy, then
+ * `vip_sso_two_factor_accepted_providers`. A provider that throws counts as
+ * none.
+ *
+ * @param \WP_User $user The user.
+ * @return string[]
+ */
+function accepted_providers( $user ) {
+	if ( ! available() || ! is_object( $user ) || empty( $user->ID ) ) {
+		return array();
+	}
+
+	try {
+		$available = (array) \Two_Factor_Core::get_available_providers_for_user( $user );
+	} catch ( \Throwable $e ) {
+		return array();
+	}
+
+	$keys = array_values( array_diff( array_map( 'strval', array_keys( $available ) ), EXCLUDED_PROVIDERS ) );
+
+	/**
+	 * The Two Factor providers that count as a second factor for SSO sign-in.
+	 * Only keys of providers the user has available are kept.
+	 *
+	 * @param string[] $keys Provider class keys.
+	 * @param \WP_User $user The user.
+	 */
+	$filtered = apply_filters( 'vip_sso_two_factor_accepted_providers', $keys, $user );
+
+	return array_values( array_intersect( array_map( 'strval', (array) $filtered ), array_map( 'strval', array_keys( $available ) ) ) );
+}
+
+/**
+ * Whether the user must have a factor on this site (scope, 3.5).
+ *
+ * @param \WP_User $user The user, roles as mapped for this site.
+ * @return bool
+ */
+function user_in_scope( $user ) {
+	$in_scope = true;
+
+	if ( 'admins' === scope() ) {
+		/** This filter is documented in VIP's two-factor.php (wpcom_vip_two_factor_enforcement_cap). */
+		$cap      = apply_filters( 'wpcom_vip_two_factor_enforcement_cap', 'manage_options' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- VIP's own filter, read so scope matches the platform's.
+		$in_scope = user_can( $user, $cap );
+	}
+
+	/**
+	 * Whether a user must have a two-factor provider to sign in with SSO.
+	 * Site code is trusted here; preflight lists callbacks.
+	 *
+	 * @param bool     $in_scope Scope decision.
+	 * @param \WP_User $user     The user.
+	 */
+	return (bool) apply_filters( 'vip_sso_two_factor_user_in_scope', $in_scope, $user );
+}
+
+/**
+ * What a SAML sign-in by this user becomes (3.5), decided at the ACS with the
+ * roles just mapped.
+ *
+ * @param \WP_User|false|null $user The user.
+ * @return string `challenge`, `setup`, `refuse` or `none`.
+ */
+function outcome_for( $user ) {
+	if ( ! is_object( $user ) || empty( $user->ID ) || ! available() ) {
+		return 'refuse';
+	}
+
+	if ( accepted_providers( $user ) ) {
+		return 'challenge';
+	}
+
+	if ( ! user_in_scope( $user ) ) {
+		return 'none';
+	}
+
+	if ( 'enroll' === unenrolled_mode() ) {
+		return 'setup';
+	}
+
+	$pass = '\\WPVIP\\SSO\\TwoFactorSetup\\pass_active';
+
+	if ( function_exists( $pass ) && $pass( (int) $user->ID, (int) get_current_blog_id() ) ) {
+		return 'setup';
+	}
+
+	return 'refuse';
+}
+
+// --- The ACS ------------------------------------------------------------------
+
+/**
+ * Called from Security\attach_saml_session_flag() for a SAML sign-on session
+ * (the `vip_simple_saml_authenticating` request). Decides the outcome for the
+ * user, and for a held outcome marks the session pending and remembers what
+ * the ACS would have written, for veto_pending_cookies(),
+ * redirect_to_challenge() and the completion session.
+ *
+ * @param array $session Session data with the SAML keys already attached.
+ * @param int   $user_id The user the session is for.
+ * @return array
+ */
+function hold_session( $session, $user_id ) {
+	if ( ! required() ) {
+		return $session;
+	}
+
+	$user    = $user_id ? get_userdata( (int) $user_id ) : false;
+	$outcome = outcome_for( $user );
+
+	if ( 'none' === $outcome ) {
+		// Judged and deliberately out of scope: the gate keeps accepting this
+		// session while the user stays out of scope.
+		$session[ SESSION_EXEMPT ] = time();
+
+		return $session;
+	}
+
+	$GLOBALS['vip_sso_2fa_hold'] = array(
+		'user_id' => (int) $user_id,
+		'outcome' => $outcome,
+		'reason'  => ( 'refuse' === $outcome && ! available() ) ? 'unavailable' : 'unenrolled',
+		'saml'    => array(
+			'name_id'       => (string) ( $session['vip_saml_name_id'] ?? '' ),
+			'format'        => (string) ( $session['vip_saml_name_id_format'] ?? '' ),
+			'session_index' => (string) ( $session['vip_saml_session_index'] ?? '' ),
+		),
+	);
+
+	$session[ SESSION_PENDING ] = true;
+
+	return $session;
+}
+
+/**
+ * Whether this request is holding a sign-in for the user, so the `login`
+ * audit line and telemetry wait for the completed session.
+ *
+ * @param int $user_id User ID.
+ * @return bool
+ */
+function session_held( $user_id ) {
+	return isset( $GLOBALS['vip_sso_2fa_hold']['user_id'] ) && (int) $GLOBALS['vip_sso_2fa_hold']['user_id'] === (int) $user_id;
+}
+
+/**
+ * Whether the challenge is creating this user's session right now, for the
+ * `login` audit line.
+ *
+ * @param int $user_id User ID.
+ * @return bool
+ */
+function completing( $user_id ) {
+	return isset( $GLOBALS['vip_sso_2fa_completing'] ) && (int) $GLOBALS['vip_sso_2fa_completing'] === (int) $user_id;
+}
+
+/**
+ * Filter callback for `send_auth_cookies` at PHP_INT_MAX: when this request
+ * holds the sign-in, destroy the session core just created and send no
+ * cookie. The session row existed and the cookie actions had fired before
+ * this filter ran, so the token is destroyed here.
+ *
+ * @param bool   $send       Whether to send the cookies.
+ * @param int    $expire     Expiry of the cookie.
+ * @param int    $expiration Expiry of the session.
+ * @param int    $user_id    User ID.
+ * @param string $scheme     Auth scheme.
+ * @param string $token      Session token.
+ * @return bool
+ */
+function veto_pending_cookies( $send, $expire = 0, $expiration = 0, $user_id = 0, $scheme = '', $token = '' ) {
+	if ( ! session_held( $user_id ) ) {
+		return $send;
+	}
+
+	if ( '' !== (string) $token && class_exists( 'WP_Session_Tokens' ) ) {
+		\WP_Session_Tokens::get_instance( (int) $user_id )->destroy( (string) $token );
+	}
+
+	return false;
+}
+
+/**
+ * Filter callback for `wp_redirect` at PHP_INT_MAX, active only when this
+ * request holds a sign-in. Upstream's redirect (already resolved from
+ * redirect_to or RelayState and validated by wp_safe_redirect()) is stored in
+ * the challenge record and replaced by the challenge URL; a refused outcome
+ * renders the refusal and ends the request. If no record can be written, the
+ * sign-in fails closed.
+ *
+ * @param string $location Where upstream was sending the browser.
+ * @return string
+ */
+function redirect_to_challenge( $location ) {
+	$hold = $GLOBALS['vip_sso_2fa_hold'] ?? null;
+
+	if ( ! is_array( $hold ) ) {
+		return $location;
+	}
+
+	unset( $GLOBALS['vip_sso_2fa_hold'] );
+
+	$user_id = (int) $hold['user_id'];
+
+	if ( 'refuse' === $hold['outcome'] ) {
+		refuse_sign_in( $hold['reason'], $user_id );
+	}
+
+	$secret = random_token();
+
+	$record = array(
+		'site'     => (int) get_current_blog_id(),
+		'secret'   => hash( 'sha256', $secret ),
+		'form'     => '',
+		'cancel'   => '',
+		'expires'  => time() + CHALLENGE_TTL,
+		'redirect' => (string) $location,
+		'saml'     => $hold['saml'],
+		'outcome'  => (string) $hold['outcome'],
+	);
+
+	update_user_meta( $user_id, CHALLENGE_META, $record );
+
+	if ( ! is_array( get_user_meta( $user_id, CHALLENGE_META, true ) ) || ! set_challenge_cookie( $user_id . '.' . $secret ) ) {
+		delete_user_meta( $user_id, CHALLENGE_META );
+		refuse_sign_in( 'unavailable', $user_id );
+	}
+
+	log_event(
+		'two_factor_challenge_issued',
+		array(
+			'user_id' => $user_id,
+			'site_id' => (int) get_current_blog_id(),
+			'outcome' => (string) $hold['outcome'],
+		)
+	);
+
+	return site_url( 'wp-login.php?action=' . CHALLENGE_ACTION, 'login' );
+}
+
+/**
+ * The refusal at the ACS: audit, then a 403 page and the end of the request.
+ *
+ * @param string $reason  `unenrolled` or `unavailable`.
+ * @param int    $user_id The user.
+ */
+function refuse_sign_in( $reason, $user_id ) {
+	audit_refused( $reason, $user_id );
+
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	wp_die(
+		esc_html( refusal_message( $reason ) ),
+		esc_html__( 'Sign-in refused', 'vip-sso' ),
+		array( 'response' => 403 )
+	);
+}
+
+/**
+ * The refusal text. Nothing about the user beyond the fact itself.
+ *
+ * @param string $reason `unenrolled` or `unavailable`.
+ * @return string
+ */
+function refusal_message( $reason ) {
+	if ( 'unavailable' === $reason ) {
+		return __( 'Two-factor authentication is required on this site but is not available. Contact the site administrator.', 'vip-sso' );
+	}
+
+	return __( 'Two-factor authentication is required on this site and your account has none set up. Ask a site administrator to allow setup.', 'vip-sso' );
+}
+
+/**
+ * One `two_factor_refused` line and the action. Reasons reachable without a
+ * signed assertion (`expired`, `unavailable`, `kill_switch`) are limited to
+ * one line per site per reason per hour.
+ *
+ * @param string $reason  unenrolled, unavailable, expired or kill_switch.
+ * @param int    $user_id User, 0 when unknown.
+ */
+function audit_refused( $reason, $user_id = 0 ) {
+	$user = $user_id ? get_userdata( (int) $user_id ) : null;
+
+	/**
+	 * A two-factor requirement refused a sign-in.
+	 *
+	 * @param \WP_User|null $user   The user when known.
+	 * @param string        $reason unenrolled, unavailable, expired or kill_switch.
+	 */
+	do_action( 'vip_sso_two_factor_refused', $user ? $user : null, $reason );
+
+	if ( 'unenrolled' !== $reason && \WPVIP\SSO\Security\audit_line_recently_written( 'two_factor_refused|' . get_current_blog_id() . '|' . $reason ) ) {
+		return;
+	}
+
+	log_event(
+		'two_factor_refused',
+		array(
+			'reason'  => (string) $reason,
+			'user_id' => (int) $user_id,
+			'site_id' => (int) get_current_blog_id(),
+		)
+	);
+}
+
+// --- Challenge record and cookie ---------------------------------------------
+
+/**
+ * 32 random bytes as 43 base64url characters.
+ *
+ * @return string
+ */
+function random_token() {
+	return rtrim( strtr( base64_encode( random_bytes( 32 ) ), '+/', '-_' ), '=' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- the token's encoding.
+}
+
+/**
+ * The challenge cookie's name: per site (a subdirectory network shares one
+ * host), `__Host-` on HTTPS so a sibling cannot plant it.
+ *
+ * @return string
+ */
+function cookie_name() {
+	return ( is_ssl() ? '__Host-' : '' ) . 'vip_sso_2fa_' . (int) get_current_blog_id();
+}
+
+/**
+ * Set the challenge cookie: HttpOnly, SameSite=Lax (the ACS POST is
+ * cross-site; Lax still rides the top-level redirect and the same-site POST),
+ * ten minutes, Path=/ and no Domain as the prefix requires.
+ *
+ * @param string $value `<user_id>.<secret>`.
+ * @return bool
+ */
+function set_challenge_cookie( $value ) {
+	return cookie_header( $value, time() + CHALLENGE_TTL );
+}
+
+/**
+ * Expire the challenge cookie.
+ */
+function clear_challenge_cookie() {
+	cookie_header( '', time() - HOUR_IN_SECONDS );
+}
+
+/**
+ * Send one Set-Cookie for the challenge cookie.
+ *
+ * @param string $value   Value.
+ * @param int    $expires Expiry timestamp.
+ * @return bool
+ */
+function cookie_header( $value, $expires ) {
+	return setcookie( // phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.cookies_setcookie -- the per-browser challenge binding, set on the uncached ACS request and cleared on the uncached challenge request.
+		cookie_name(),
+		$value,
+		array(
+			'expires'  => $expires,
+			'path'     => '/',
+			'secure'   => is_ssl(),
+			'httponly' => true,
+			'samesite' => 'Lax',
+		)
+	);
+}
+
+/**
+ * The challenge cookie parsed: format-checked (digits, a dot, 43 base64url
+ * characters), nothing else trusted.
+ *
+ * @return array|null array( user_id, secret ), or null.
+ */
+function read_challenge_cookie() {
+	$name = cookie_name();
+	$raw  = isset( $_COOKIE[ $name ] ) ? wp_unslash( $_COOKIE[ $name ] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPressVIPMinimum.Variables.RestrictedVariables.cache_constraints___COOKIE -- format-checked below; wp-login.php is never cached.
+
+	if ( ! is_string( $raw ) || ! preg_match( '/^([0-9]{1,18})\.([A-Za-z0-9_-]{43})$/', $raw, $m ) ) {
+		return null;
+	}
+
+	return array( (int) $m[1], $m[2] );
+}
+
+/**
+ * The user and challenge record this request's cookie names, when every check
+ * passes: user exists, record shape, secret (hash_equals), the site that
+ * wrote it, expiry. An expired record is deleted (it is dead either way); a
+ * wrong secret or site deletes nothing, so an anonymous request cannot void
+ * someone else's pending challenge.
+ *
+ * @return array|null array( \WP_User, record ), or null.
+ */
+function load_challenge() {
+	$cookie = read_challenge_cookie();
+
+	if ( ! $cookie ) {
+		return null;
+	}
+
+	list( $user_id, $secret ) = $cookie;
+
+	$user   = get_userdata( $user_id );
+	$record = $user ? get_user_meta( $user_id, CHALLENGE_META, true ) : null;
+
+	if ( ! $user || ! is_array( $record ) || ! isset( $record['secret'], $record['site'], $record['expires'], $record['redirect'], $record['outcome'] ) ) {
+		return null;
+	}
+
+	if ( ! hash_equals( (string) $record['secret'], hash( 'sha256', $secret ) ) || (int) get_current_blog_id() !== (int) $record['site'] ) {
+		return null;
+	}
+
+	if ( (int) $record['expires'] < time() ) {
+		delete_user_meta( $user_id, CHALLENGE_META );
+
+		return null;
+	}
+
+	return array( $user, $record );
+}
+
+/**
+ * Delete a user's challenge record: on use, SLO and the like.
+ *
+ * @param int      $user_id User ID.
+ * @param int|null $site_id Only when the record was written by this site; null for any.
+ */
+function end_challenge( $user_id, $site_id = null ) {
+	$record = get_user_meta( (int) $user_id, CHALLENGE_META, true );
+
+	if ( ! is_array( $record ) ) {
+		return;
+	}
+
+	if ( null !== $site_id && (int) ( $record['site'] ?? 0 ) !== (int) $site_id ) {
+		return;
+	}
+
+	delete_user_meta( (int) $user_id, CHALLENGE_META );
+}
+
+// --- The challenge ------------------------------------------------------------
+
+/**
+ * Action callback for `login_form_vip_sso_2fa`: serve the challenge and end
+ * the request (wp-login.php would otherwise fall through to its login form).
+ */
+function handle_challenge() {
+	$response = serve_challenge();
+
+	if ( ! empty( $response['redirect'] ) ) {
+		wp_safe_redirect( $response['redirect'] );
+		exit;
+	}
+
+	status_header( (int) $response['status'] );
+	echo $response['html']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- login_header() and login_footer() markup, the provider's own form, and parts escaped in render_challenge().
+	exit;
+}
+
+/**
+ * The challenge as data, so it can be tested without exit: GET shows the form,
+ * POST judges a code, `cancel` abandons. Reads the request superglobals.
+ *
+ * @return array `redirect` (a location), or `status` and `html`.
+ */
+function serve_challenge() {
+	if ( function_exists( 'nocache_headers' ) ) {
+		nocache_headers();
+	}
+
+	$cookie = read_challenge_cookie();
+
+	if ( \WPVIP\SSO\kill_switch_on() ) {
+		if ( $cookie ) {
+			end_challenge( $cookie[0], (int) get_current_blog_id() );
+		}
+
+		audit_refused( 'kill_switch', $cookie ? $cookie[0] : 0 );
+		\WPVIP\SSO\Security\refuse_sso_while_killed( 'two_factor' );
+	}
+
+	$loaded = load_challenge();
+
+	if ( ! $loaded || ! required() ) {
+		if ( $loaded ) {
+			end_challenge( $loaded[0]->ID );
+			clear_challenge_cookie();
+		}
+
+		audit_refused( 'expired', $loaded ? (int) $loaded[0]->ID : 0 );
+
+		return expired_page();
+	}
+
+	list( $user, $record ) = $loaded;
+
+	if ( ! available() ) {
+		end_challenge( $user->ID );
+		clear_challenge_cookie();
+		audit_refused( 'unavailable', (int) $user->ID );
+
+		return refusal_page( 'unavailable' );
+	}
+
+	$request = 'POST' === strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) ? 'POST' : 'GET'; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- compared to a fixed word.
+
+	// Cancel: its own token, local only (D11).
+	if ( isset( $_GET['cancel'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the cancel token below is the control.
+		$token = sanitize_text_field( wp_unslash( $_GET['cancel'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- as above.
+
+		if ( '' !== $token && ! empty( $record['cancel'] ) && hash_equals( (string) $record['cancel'], hash( 'sha256', $token ) ) ) {
+			end_challenge( $user->ID );
+			clear_challenge_cookie();
+
+			return array( 'redirect' => home_url( '/' ) );
+		}
+
+		return expired_page();
+	}
+
+	if ( 'setup' === $record['outcome'] ) {
+		$serve = '\\WPVIP\\SSO\\TwoFactorSetup\\serve_setup';
+
+		if ( function_exists( $serve ) ) {
+			return $serve( $user, $record, $request );
+		}
+
+		// Setup sessions are not available: fail closed.
+		end_challenge( $user->ID );
+		clear_challenge_cookie();
+		audit_refused( 'unavailable', (int) $user->ID );
+
+		return refusal_page( 'unavailable' );
+	}
+
+	$accepted = accepted_providers( $user );
+
+	if ( ! $accepted ) {
+		// The factor went away since the ACS decided.
+		end_challenge( $user->ID );
+		clear_challenge_cookie();
+		audit_refused( 'unenrolled', (int) $user->ID );
+
+		return refusal_page( 'unenrolled' );
+	}
+
+	$requested = isset( $_REQUEST['provider'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['provider'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only keys of the user's accepted providers are honored.
+	$provider  = pick_provider( $user, $accepted, $requested );
+
+	if ( ! $provider ) {
+		return expired_page();
+	}
+
+	$error = '';
+
+	if ( 'POST' === $request ) {
+		$token  = isset( $_POST['vip_sso_2fa_token'] ) ? sanitize_text_field( wp_unslash( $_POST['vip_sso_2fa_token'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the form token below is the CSRF control (no user, no session, so no nonce).
+		$stored = (string) ( $record['form'] ?? '' );
+
+		// One use: cleared before the code is judged, so a replay finds none.
+		$record['form'] = '';
+		update_user_meta( $user->ID, CHALLENGE_META, $record );
+
+		if ( '' === $token || '' === $stored || ! hash_equals( $stored, hash( 'sha256', $token ) ) ) {
+			end_challenge( $user->ID );
+			clear_challenge_cookie();
+			audit_refused( 'expired', (int) $user->ID );
+
+			return expired_page();
+		}
+
+		$result = \Two_Factor_Core::process_provider( $provider, $user, true );
+
+		if ( true === $result ) {
+			return complete( $user, $record, $provider );
+		}
+
+		if ( is_wp_error( $result ) ) {
+			do_action( 'wp_login_failed', $user->user_login, $result ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's hook, as Two Factor fires it.
+			$error = $result->get_error_message();
+		}
+
+		log_event(
+			'two_factor_failed',
+			array(
+				'user_id' => (int) $user->ID,
+				'site_id' => (int) get_current_blog_id(),
+				'count'   => (int) get_user_meta( $user->ID, defined( 'Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY' ) ? \Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY : '_two_factor_failed_login_attempts', true ),
+			)
+		);
+	} else {
+		// A GET lets the provider send a code, as Two Factor's own GET does.
+		\Two_Factor_Core::process_provider( $provider, $user, false );
+	}
+
+	return render_challenge( $user, $record, $provider, $accepted, $error, 'GET' === $request && '' === $error );
+}
+
+/**
+ * The provider to show: the requested one if the user accepts it, else Two
+ * Factor's choice if accepted, else the first accepted.
+ *
+ * @param \WP_User $user      The user.
+ * @param string[] $accepted  Accepted provider keys (never empty).
+ * @param string   $requested Key from the request.
+ * @return object|null
+ */
+function pick_provider( $user, array $accepted, $requested ) {
+	$key = in_array( $requested, $accepted, true ) ? $requested : '';
+
+	if ( '' === $key ) {
+		$primary = \Two_Factor_Core::get_provider_for_user( $user );
+		$key     = ( is_object( $primary ) && method_exists( $primary, 'get_key' ) && in_array( $primary->get_key(), $accepted, true ) ) ? $primary->get_key() : $accepted[0];
+	}
+
+	$available = (array) \Two_Factor_Core::get_available_providers_for_user( $user );
+
+	return is_object( $available[ $key ] ?? null ) ? $available[ $key ] : null;
+}
+
+/**
+ * A passed code: delete the record and cookie, create the real session
+ * carrying the SAML data the ACS would have attached, fire Two Factor's own
+ * success action (D16) and ours, and redirect to the stored location.
+ *
+ * `$extra` and `$lifetime` are for the setup session (TwoFactorSetup): extra
+ * session keys, and a session lifetime in seconds.
+ *
+ * @param \WP_User    $user     The user.
+ * @param array       $record   The challenge record.
+ * @param object|null $provider The provider that passed, null for setup.
+ * @param array       $extra    Extra session keys.
+ * @param int|null    $lifetime Session lifetime in seconds, null for upstream's.
+ * @return array `redirect`.
+ */
+function complete( $user, array $record, $provider = null, array $extra = array(), $lifetime = null ) {
+	$user_id = (int) $user->ID;
+	$key     = is_object( $provider ) && method_exists( $provider, 'get_key' ) ? (string) $provider->get_key() : '';
+	$saml    = is_array( $record['saml'] ?? null ) ? $record['saml'] : array();
+	$now     = time();
+
+	end_challenge( $user_id );
+	clear_challenge_cookie();
+
+	if ( defined( 'Two_Factor_Core::USER_RATE_LIMIT_KEY' ) && defined( 'Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY' ) && '' !== $key ) {
+		delete_user_meta( $user_id, \Two_Factor_Core::USER_RATE_LIMIT_KEY );
+		delete_user_meta( $user_id, \Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY );
+	}
+
+	$attach = static function ( $session, $for_user = 0 ) use ( $user_id, $record, $saml, $key, $extra, $now ) {
+		if ( (int) $for_user !== $user_id ) {
+			return $session;
+		}
+
+		$session['vip_saml']                = true;
+		$session['vip_saml_site']           = (int) $record['site'];
+		$session['vip_saml_name_id']        = (string) ( $saml['name_id'] ?? '' );
+		$session['vip_saml_name_id_format'] = (string) ( $saml['format'] ?? '' );
+		$session['vip_saml_session_index']  = (string) ( $saml['session_index'] ?? '' );
+
+		// Two Factor's own markers, only for a session that passed a provider: the
+		// setup session (TwoFactorSetup) must not read as a two-factor session.
+		if ( '' !== $key ) {
+			$session[ SESSION_COMPLETE ]    = $now;
+			$session['two-factor-login']    = $now;
+			$session['two-factor-provider'] = $key;
+		}
+
+		return array_merge( $session, $extra );
+	};
+
+	$expiration = static function ( $seconds ) use ( $lifetime ) {
+		return null === $lifetime ? $seconds : (int) $lifetime;
+	};
+
+	add_filter( 'attach_session_information', $attach, 10, 2 );
+
+	if ( null !== $lifetime ) {
+		add_filter( 'auth_cookie_expiration', $expiration, PHP_INT_MAX );
+	}
+
+	$GLOBALS['vip_sso_2fa_completing'] = $user_id;
+
+	try {
+		wp_set_auth_cookie( $user_id, true, is_ssl() );
+	} finally {
+		unset( $GLOBALS['vip_sso_2fa_completing'] );
+		remove_filter( 'attach_session_information', $attach, 10 );
+		remove_filter( 'auth_cookie_expiration', $expiration, PHP_INT_MAX );
+	}
+
+	if ( is_object( $provider ) ) {
+		/** This action is documented in Two Factor (Two_Factor_Core::_login_form_validate_2fa()). */
+		do_action( 'two_factor_user_authenticated', $user, $provider ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Two Factor's own success action, so logging and security plugins see the same event as a password sign-in (D16).
+
+		/**
+		 * A user passed the second factor after SSO sign-in.
+		 *
+		 * @param \WP_User $user         The user.
+		 * @param string   $provider_key Provider key.
+		 */
+		do_action( 'vip_sso_two_factor_passed', $user, $key );
+
+		log_event(
+			'two_factor_passed',
+			array(
+				'user_id'  => $user_id,
+				'site_id'  => (int) get_current_blog_id(),
+				'provider' => $key,
+			)
+		);
+	}
+
+	$location = function_exists( 'wp_validate_redirect' ) ? wp_validate_redirect( (string) $record['redirect'], admin_url() ) : (string) $record['redirect'];
+
+	return array( 'redirect' => $location );
+}
+
+/**
+ * The challenge form for a provider.
+ *
+ * @param \WP_User $user      The user.
+ * @param array    $record    The challenge record.
+ * @param object   $provider  The provider to show.
+ * @param string[] $accepted  Accepted provider keys.
+ * @param string   $error     Message of a failed attempt, or ''.
+ * @param bool     $show_last Whether to show Two Factor's last-failure warning.
+ * @return array status, html.
+ */
+function render_challenge( $user, array $record, $provider, array $accepted, $error, $show_last ) {
+	// A fresh form token and cancel token for every render; only their hashes are stored.
+	$form_token   = random_token();
+	$cancel_token = random_token();
+
+	$record['form']   = hash( 'sha256', $form_token );
+	$record['cancel'] = hash( 'sha256', $cancel_token );
+	update_user_meta( $user->ID, CHALLENGE_META, $record );
+
+	$available = (array) \Two_Factor_Core::get_available_providers_for_user( $user );
+	$key       = (string) $provider->get_key();
+	$action    = site_url( 'wp-login.php?action=' . CHALLENGE_ACTION, 'login_post' );
+
+	ob_start();
+
+	echo '<h2 class="vip-sso-2fa-heading">' . esc_html__( 'Two-factor authentication', 'vip-sso' ) . '</h2>';
+
+	if ( '' !== $error ) {
+		echo '<div id="login_error" role="alert"><strong>' . esc_html( $error ) . '</strong></div>';
+	} elseif ( $show_last ) {
+		\Two_Factor_Core::maybe_show_last_login_failure_notice( $user );
+	}
+
+	echo '<form name="vip_sso_2fa_form" id="loginform" action="' . esc_url( $action ) . '" method="post" autocomplete="off">';
+	echo '<input type="hidden" name="provider" id="provider" value="' . esc_attr( $key ) . '" />';
+	echo '<input type="hidden" name="vip_sso_2fa_token" value="' . esc_attr( $form_token ) . '" />';
+
+	$provider->authentication_page( $user );
+
+	echo '</form>';
+
+	$others = array_diff( $accepted, array( $key ) );
+
+	if ( $others ) {
+		echo '<div class="backup-methods-wrap"><p>' . esc_html__( 'Having problems?', 'vip-sso' ) . '</p><ul>';
+
+		foreach ( $others as $other ) {
+			if ( ! is_object( $available[ $other ] ?? null ) || ! method_exists( $available[ $other ], 'get_alternative_provider_label' ) ) {
+				continue;
+			}
+
+			$url = site_url( 'wp-login.php?action=' . CHALLENGE_ACTION . '&provider=' . rawurlencode( $other ), 'login' );
+
+			echo '<li><a href="' . esc_url( $url ) . '">' . esc_html( $available[ $other ]->get_alternative_provider_label() ) . '</a></li>';
+		}
+
+		echo '</ul></div>';
+	}
+
+	$cancel = site_url( 'wp-login.php?action=' . CHALLENGE_ACTION . '&cancel=' . rawurlencode( $cancel_token ), 'login' );
+
+	echo '<p id="backtoblog"><a href="' . esc_url( $cancel ) . '">' . esc_html__( 'Cancel sign-in', 'vip-sso' ) . '</a></p>';
+
+	return render_page( __( 'Two-factor authentication', 'vip-sso' ), (string) ob_get_clean(), 200 );
+}
+
+/**
+ * The "sign in again" page for a missing, wrong or expired challenge: 400
+ * with one fixed text for every cause.
+ *
+ * @return array status, html.
+ */
+function expired_page() {
+	$inner = '<p class="message">' . esc_html__( 'This sign-in has expired. Sign in again.', 'vip-sso' ) . '</p>'
+		. '<p id="backtoblog"><a href="' . esc_url( wp_login_url() ) . '">' . esc_html__( 'Sign in', 'vip-sso' ) . '</a></p>';
+
+	return render_page( __( 'Sign-in expired', 'vip-sso' ), $inner, 400 );
+}
+
+/**
+ * The refusal page at the challenge: 403.
+ *
+ * @param string $reason `unenrolled` or `unavailable`.
+ * @return array status, html.
+ */
+function refusal_page( $reason ) {
+	$inner = '<p id="login_error" role="alert">' . esc_html( refusal_message( $reason ) ) . '</p>';
+
+	return render_page( __( 'Sign-in refused', 'vip-sso' ), $inner, 403 );
+}
+
+/**
+ * One page through core's login header and footer.
+ *
+ * @param string $title  Page title.
+ * @param string $inner  Escaped markup.
+ * @param int    $status HTTP status.
+ * @return array status, html.
+ */
+function render_page( $title, $inner, $status ) {
+	ob_start();
+	login_header( $title, '' );
+	echo $inner; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped by the callers.
+	login_footer();
+
+	return array(
+		'status' => (int) $status,
+		'html'   => (string) ob_get_clean(),
+	);
+}
+
+// --- The session gate (second layer) -------------------------------------------
+
+/**
+ * Whether the session behind the cookie that authenticated this request must
+ * be refused because it never passed the second factor on a site that
+ * requires it (3.4). True for a session still pending, and for a SAML session
+ * with no `vip_saml_2fa`, no live `vip_saml_2fa_setup` and no standing
+ * exemption (D8: sessions from before the option was turned on end here).
+ *
+ * Reads the tokens Security\record_authenticating_cookie() collected and the
+ * session array core's cookie validation already loaded: no new query. An
+ * exempt session (the user was out of scope at sign-in) is accepted only
+ * while the user still is.
+ *
+ * @param int $user_id The user the request was authenticated as.
+ * @return bool True to refuse.
+ */
+function should_refuse_session( $user_id ) {
+	$user_id = (int) $user_id;
+
+	if ( ! $user_id || ! class_exists( 'WP_Session_Tokens' ) || ! empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
+		return false;
+	}
+
+	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array();
+
+	if ( ! $tokens || ! required() ) {
+		return false;
+	}
+
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		$session = $manager->get( (string) $token );
+
+		if ( ! is_array( $session ) ) {
+			continue;
+		}
+
+		$reason = session_refusal( $session, $user_id );
+
+		if ( null !== $reason ) {
+			note_refused_session( $user_id, (string) $token, $reason );
+
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Why one session is refused, or null when it is accepted.
+ *
+ * @param array $session  The session array.
+ * @param int   $user_id  The user.
+ * @return string|null `pending`, `unchallenged`, `setup_expired` or `exempt_in_scope`.
+ */
+function session_refusal( array $session, $user_id ) {
+	if ( ! empty( $session[ SESSION_PENDING ] ) ) {
+		return 'pending';
+	}
+
+	if ( empty( $session['vip_saml'] ) || ! empty( $session[ SESSION_COMPLETE ] ) ) {
+		return null;
+	}
+
+	if ( ! empty( $session[ SESSION_SETUP ] ) ) {
+		return ( (int) $session[ SESSION_SETUP ] >= time() ) ? null : 'setup_expired';
+	}
+
+	if ( ! empty( $session[ SESSION_EXEMPT ] ) ) {
+		$user = get_userdata( $user_id );
+
+		return ( $user && ! user_in_scope( $user ) ) ? null : 'exempt_in_scope';
+	}
+
+	return 'unchallenged';
+}
+
+/**
+ * One `two_factor_session_refused` line per session per site per hour, as
+ * Security\note_refused_session() does for the per-site gate. The token is
+ * only hashed into the cache key.
+ *
+ * @param int    $user_id User ID.
+ * @param string $token   Session token.
+ * @param string $reason  Why.
+ */
+function note_refused_session( $user_id, $token, $reason ) {
+	$site = (int) get_current_blog_id();
+	$key  = hash( 'sha256', '2fa|' . $site . '|' . $token );
+
+	if ( isset( $GLOBALS['vip_sso_refused_sessions'][ $key ] ) ) {
+		return;
+	}
+
+	$GLOBALS['vip_sso_refused_sessions'][ $key ] = true;
+
+	if ( function_exists( 'wp_cache_add' ) && ! wp_cache_add( $key, 1, 'vip_sso_session_refused', 3600 ) ) {
+		return;
+	}
+
+	log_event(
+		'two_factor_session_refused',
+		array(
+			'reason'  => (string) $reason,
+			'user_id' => (int) $user_id,
+			'site_id' => $site,
+		)
+	);
+}
+
+/**
+ * Whether the current request runs under a setup session (a session that may
+ * only enroll a factor). Built in TwoFactorSetup; the predicate lives here
+ * because every capability and profile guard asks it.
+ *
+ * @return bool
+ */
+function is_setup_session() {
+	$session = \WPVIP\SSO\Security\current_saml_session();
+
+	return is_array( $session ) && ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time();
+}

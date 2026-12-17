@@ -2012,10 +2012,15 @@ function note_saml_authentication( $user ) {
 /**
  * Filter callback for `attach_session_information`.
  *
+ * With VIP_SAML_REQUIRE_2FA on, a SAML sign-on session is handed to
+ * TwoFactor\hold_session(), which marks it pending and remembers the SAML
+ * data for the challenge's completion session (src/two-factor.php).
+ *
  * @param array $session Session data about to be stored.
+ * @param int   $user_id The user the session is for.
  * @return array
  */
-function attach_saml_session_flag( $session ) {
+function attach_saml_session_flag( $session, $user_id = 0 ) {
 	if ( empty( $GLOBALS['vip_simple_saml_authenticating'] ) ) {
 		return $session;
 	}
@@ -2036,7 +2041,7 @@ function attach_saml_session_flag( $session ) {
 		$session['vip_saml_session_index']  = (string) $auth->getSessionIndex();
 	}
 
-	return $session;
+	return \WPVIP\SSO\TwoFactor\hold_session( $session, (int) $user_id );
 }
 
 /**
@@ -2158,6 +2163,20 @@ function should_refuse_session_on_forced_site( $user_id ) {
 }
 
 /**
+ * Whether the session behind the cookie that authenticated this request must
+ * be refused: the per-site forced-SSO gate (should_refuse_session_on_forced_site())
+ * or the second-factor gate (TwoFactor\should_refuse_session()). The four
+ * callers (determine_current_user, set_current_user, the init catch-up and
+ * auth_redirect) all ask this.
+ *
+ * @param int $user_id The user the request was authenticated as.
+ * @return bool True to refuse.
+ */
+function should_refuse_session( $user_id ) {
+	return should_refuse_session_on_forced_site( (int) $user_id ) || \WPVIP\SSO\TwoFactor\should_refuse_session( (int) $user_id );
+}
+
+/**
  * One `session_refused` audit line per session per site, and never more than
  * one per request. Across requests the line is deduplicated through the
  * object cache for an hour (a persistent cache on VIP; without one it is
@@ -2206,7 +2225,7 @@ function refuse_non_saml_session_on_forced_site( $user_id ) {
 	// judge_user_resolved_before_hooks() only acts when it was not.
 	$GLOBALS['vip_sso_determine_ran'] = true;
 
-	if ( should_refuse_session_on_forced_site( (int) $user_id ) ) {
+	if ( should_refuse_session( (int) $user_id ) ) {
 		return 0;
 	}
 
@@ -2227,7 +2246,7 @@ function refuse_non_saml_session_on_forced_site( $user_id ) {
  *
  * Only sessions VIP SSO recorded from the auth cookie are judged, so a user
  * set by token auth (application passwords, Jetpack tokens, WP-CLI) is not.
- * The check is the in-memory should_refuse_session_on_forced_site(); the
+ * The check is the in-memory should_refuse_session(); the
  * recorded-token test stops the common request before it. Refusing calls
  * wp_set_current_user( 0 ), which fires this action again: the guard stops
  * that recursion.
@@ -2248,7 +2267,7 @@ function refuse_non_saml_session_when_user_set() {
 	$GLOBALS['vip_sso_judging_current_user'] = true;
 
 	try {
-		if ( should_refuse_session_on_forced_site( $user_id ) ) {
+		if ( should_refuse_session( $user_id ) ) {
 			wp_set_current_user( 0 );
 		}
 	} finally {
@@ -2325,7 +2344,13 @@ function revalidate_early_resolved_cookie( $user_id ) {
  * @action init
  */
 function judge_user_resolved_before_hooks() {
-	if ( ! empty( $GLOBALS['vip_sso_determine_ran'] ) || ! is_multisite() ) {
+	if ( ! empty( $GLOBALS['vip_sso_determine_ran'] ) ) {
+		return;
+	}
+
+	// The per-site gate is multisite only; the second-factor gate is not, but
+	// costs nothing while the option is off.
+	if ( ! is_multisite() && ! \WPVIP\SSO\TwoFactor\required() ) {
 		return;
 	}
 
@@ -2353,7 +2378,7 @@ function judge_user_resolved_before_hooks() {
  * @param int $user_id User the cookie validated as.
  */
 function redirect_refused_session_to_sign_in( $user_id ) {
-	if ( ! should_refuse_session_on_forced_site( (int) $user_id ) ) {
+	if ( ! should_refuse_session( (int) $user_id ) ) {
 		return;
 	}
 
@@ -2391,7 +2416,9 @@ function custom_sso_for_platform_2fa( $use_custom_sso ) {
 		return $use_custom_sso;
 	}
 
-	return is_saml_session();
+	// With the second factor required (VIP_SAML_REQUIRE_2FA), a SAML session
+	// is not exempt: the platform treats it like a password session (D9).
+	return is_saml_session() && ! \WPVIP\SSO\TwoFactor\required();
 }
 
 /**
@@ -4867,12 +4894,14 @@ function end_logout_sessions( $user, $idp ) {
 
 	if ( ! \WPVIP\SSO\Identity\idp_scoped() || ( '' !== $idp && hash_equals( \WPVIP\SSO\Identity\bound_idp( $user_id ), $idp ) ) ) {
 		$manager->destroy_all();
+		\WPVIP\SSO\TwoFactor\end_challenge( $user_id );
 		log_event( 'slo_sessions_ended', array( 'user_id' => $user_id ) );
 
 		return null;
 	}
 
 	$ended = end_site_saml_sessions( $manager, (int) get_current_blog_id() );
+	\WPVIP\SSO\TwoFactor\end_challenge( $user_id, (int) get_current_blog_id() );
 
 	log_event(
 		'slo_sessions_ended',
@@ -5507,20 +5536,23 @@ function is_fresh_login( $user_id ) {
  * @param int    $user_id          User being signed in.
  */
 function audit_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
-	if ( ! is_fresh_login( $user_id ) ) {
+	// A sign-in held for the second factor is audited when the code passes.
+	if ( ! is_fresh_login( $user_id ) || \WPVIP\SSO\TwoFactor\session_held( $user_id ) ) {
 		return;
 	}
 
 	$user = get_userdata( $user_id );
-
-	log_event(
-		'login',
-		array(
-			'user_id'    => (int) $user_id,
-			'user_login' => $user ? $user->user_login : '',
-			'forced_sso' => (bool) apply_filters( 'wpsimplesaml_force', false ),
-		)
+	$data = array(
+		'user_id'    => (int) $user_id,
+		'user_login' => $user ? $user->user_login : '',
+		'forced_sso' => (bool) apply_filters( 'wpsimplesaml_force', false ),
 	);
+
+	if ( \WPVIP\SSO\TwoFactor\completing( $user_id ) ) {
+		$data['two_factor'] = true;
+	}
+
+	log_event( 'login', $data );
 }
 
 /**

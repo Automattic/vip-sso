@@ -105,7 +105,8 @@ function record_as_user( $user_id, $event, array $props ) {
  * @param int    $user_id          Unused, never sent.
  */
 function track_login( $logged_in_cookie, $expire, $expiration, $user_id ) {
-	if ( ! \WPVIP\SSO\Security\is_fresh_login( $user_id ) ) {
+	// A sign-in held for the second factor is counted when the code passes.
+	if ( ! \WPVIP\SSO\Security\is_fresh_login( $user_id ) || \WPVIP\SSO\TwoFactor\session_held( $user_id ) ) {
 		return;
 	}
 
