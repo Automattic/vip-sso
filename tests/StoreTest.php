@@ -125,7 +125,7 @@ class StoreTest extends TestCase {
 
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '', $exp ), 'empty ID' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( 0, '_id', $exp ), 'kind 0' );
-		$this->assertSame( Store\UNAVAILABLE, Store\claim( 6, '_id', $exp ), 'unknown kind (5 is the binding lock)' );
+		$this->assertSame( Store\UNAVAILABLE, Store\claim( 8, '_id', $exp ), 'unknown kind (7 is the last two-factor kind)' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( 256, '_id', $exp ), 'kind past tinyint' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '_id', 0 ), 'no expiry' );
 		$this->assertSame( Store\UNAVAILABLE, Store\claim( Store\KIND_ASSERTION, '_id', -5 ), 'negative expiry' );

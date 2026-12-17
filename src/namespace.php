@@ -642,8 +642,12 @@ function no_cache_sso_endpoint() {
  * (VIP_SAML_WANT_ASSERTIONS_SIGNED, VIP_SAML_FORCE,
  * VIP_SAML_REJECT_UNSOLICITED, VIP_SAML_REFUSE_JETPACK_USER_TOKENS,
  * VIP_SAML_SIGN_REQUESTS, VIP_SAML_WANT_MESSAGES_SIGNED,
- * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and VIP_SAML_REQUIRE_AES_GCM) a source can turn
- * the setting on or keep it on, but never turn it off (VIP_SAML_ALLOW_VIP_SUPPORT: off only, never on): a sourced value that would turn it off is
+ * VIP_SAML_WANT_ASSERTIONS_ENCRYPTED, VIP_SAML_REQUIRE_AES_GCM and
+ * VIP_SAML_REQUIRE_2FA) a source can turn the setting on or keep it on, but
+ * never turn it off (VIP_SAML_ALLOW_VIP_SUPPORT: off only, never on). A source
+ * can supply VIP_SAML_2FA_SCOPE only as `all` and VIP_SAML_2FA_UNENROLLED only
+ * as `refuse`, the strict values, never `admins` or `enroll`. A sourced value
+ * that would turn a setting off or loosen it is
  * ignored, the caller's default applies (refuses_source_value()), and one
  * `config_value_refused` line is written per request
  * (note_refused_source_value()).
@@ -759,11 +763,14 @@ function config_source_value( $name ) {
 	 * ONE_WAY_SOURCE_SETTINGS: VIP_SAML_WANT_ASSERTIONS_SIGNED,
 	 * VIP_SAML_FORCE, VIP_SAML_REJECT_UNSOLICITED and
 	 * VIP_SAML_REFUSE_JETPACK_USER_TOKENS, VIP_SAML_SIGN_REQUESTS,
-	 * VIP_SAML_WANT_MESSAGES_SIGNED, VIP_SAML_WANT_ASSERTIONS_ENCRYPTED and
-	 * VIP_SAML_REQUIRE_AES_GCM.
+	 * VIP_SAML_WANT_MESSAGES_SIGNED, VIP_SAML_WANT_ASSERTIONS_ENCRYPTED,
+	 * VIP_SAML_REQUIRE_AES_GCM and VIP_SAML_REQUIRE_2FA.
 	 * A source can turn them on or keep them on, but never turn them off
-	 * (VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: off only, never on): env() ignores a
-	 * value that would leave them off (refuses_source_value()) and writes
+	 * (VIP_SAML_ALLOW_VIP_SUPPORT is the reverse: off only, never on).
+	 * VIP_SAML_2FA_SCOPE and VIP_SAML_2FA_UNENROLLED take only the strict
+	 * values from a source (`all`, `refuse`), never `admins` or `enroll`.
+	 * env() ignores a value that would leave a setting off or loosened
+	 * (refuses_source_value()) and writes
 	 * `config_value_refused`. Only a constant, VIP_SSO_CONFIG, or an
 	 * environment variable can turn them off.
 	 *

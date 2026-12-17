@@ -410,7 +410,8 @@ test.describe( '13b. per-site mode: the option on one site refuses a sibling\'s 
 
 			const lines = await auditSince( WEB, before );
 			const note = lines.find( ( e ) => 'two_factor_session_refused' === e.event && e.user_id === id && e.site_id === forcedId );
-			expect.soft( note, 'the sibling audits the refusal (reason is whatever the fix names it)' ).toBeTruthy();
+			expect( note, 'the sibling audits the refusal' ).toBeTruthy();
+			expect( note.reason, 'a setup session is valid only on the site that granted it' ).toBe( 'setup_site' );
 		} finally {
 			await context.close();
 		}

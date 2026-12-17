@@ -76,6 +76,10 @@ test( 'the settings field, off and on, on the single-site and network screens', 
 		await expectClean( page, `Settings > General, two-factor field ${ on ? 'on' : 'off' }` );
 	}
 
+	// Leave nothing behind: the loop's last pass set scope `admins` and mode `enroll`, which would
+	// turn the next test's refusal into a normal sign-in for the unenrolled editor.
+	setSettings( CLI, { require_2fa: null, two_factor_scope: null, two_factor_unenrolled: null } );
+
 	const network = await page.context().newPage();
 	await loginLocally( network, 'http://localhost:8094' );
 	await network.goto( 'http://localhost:8094/wp-admin/network/settings.php' );
@@ -84,7 +88,7 @@ test( 'the settings field, off and on, on the single-site and network screens', 
 } );
 
 test( 'the challenge page, and the refusal page for a user with no factor', async ( { page, browser } ) => {
-	setSettings( CLI, { require_2fa: true } );
+	setSettings( CLI, { require_2fa: true, two_factor_scope: null, two_factor_unenrolled: null } );
 	seedTotp( CLI, ids.enrolled );
 
 	await signInToChallenge( page, BASE, 'admin-sso-user' );

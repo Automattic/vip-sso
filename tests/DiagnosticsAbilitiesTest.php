@@ -232,6 +232,21 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertContains( $after[0][2][ $key_row ]['value'], [ 'none', 'env', 'filter', 'managed' ] );
 		array_splice( $after[0][2], $key_row, 1 );
 
+		// The four two-factor rows 0.17.0 added (tests/TwoFactorOperatorSurfaceTest.php covers their values). No state
+		// turns the requirement on. The availability row follows whether the Two Factor stand-in class is loaded yet
+		// (a single file run, a full run), so it is only checked for a value.
+		foreach ( [
+			'require_2fa'           => 'no',
+			'two_factor_scope'      => 'all',
+			'two_factor_unenrolled' => 'refuse',
+			'two_factor_available'  => null,
+		] as $key => $expected ) {
+			$at = array_search( $key, array_column( $after[0][2], 'key' ), true );
+			$this->assertNotFalse( $at, "status prints the {$key} row" );
+			null === $expected ? $this->assertContains( $after[0][2][ $at ]['value'], [ 'yes', 'no' ], $key ) : $this->assertSame( $expected, $after[0][2][ $at ]['value'], $key );
+			array_splice( $after[0][2], $at, 1 );
+		}
+
 		// Deliberate changes since 7e05ba2 in the metadata_url row: the kill
 		// switch note, and otherwise the one printed form,
 		// no trailing slash.

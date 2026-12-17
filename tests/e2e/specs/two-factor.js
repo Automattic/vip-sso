@@ -284,9 +284,15 @@ async function submitCode( page, code ) {
 	await page.getByRole( 'button', { name: 'Verify' } ).click();
 }
 
-/** The Cookie header for every cookie a context holds for one URL. */
+/**
+ * The Cookie header for the WordPress and plugin cookies a context holds for one site. Not
+ * `context.cookies( url )`: that filters by path too, so the auth cookie (path /wp-admin) would
+ * be left out. Cookies are not scoped by port, so Keycloak's own cookies on the same host are
+ * dropped by name.
+ */
 async function cookieHeaderFor( context, url ) {
-	const cookies = await context.cookies( url );
+	const host = new URL( url ).hostname;
+	const cookies = ( await context.cookies() ).filter( ( c ) => c.domain.replace( /^\./, '' ) === host && /^(wordpress|wp-|wp_|vip_sso_)/.test( c.name ) );
 	return cookies.map( ( c ) => `${ c.name }=${ c.value }` ).join( '; ' );
 }
 

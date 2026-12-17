@@ -157,6 +157,10 @@ class TwoFactorTest extends TestCase {
 	}
 
 	private function post( string $code, string $token, string $provider = '' ): array {
+		// The challenge POST is its own request: the ACS's "sign-in in progress" flag
+		// does not carry over (reset-between-tests.php clears it between tests too).
+		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+
 		$_SERVER['REQUEST_METHOD']  = 'POST';
 		$_POST['vip_sso_2fa_token'] = $token;
 		$_REQUEST['authcode']       = $code;

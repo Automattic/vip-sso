@@ -140,6 +140,10 @@ class PA034ConfigSourceOneWayTest extends TestCase {
 				'VIP_SAML_ALLOW_VIP_SUPPORT',
 				// Added the ninth.
 				'VIP_SAML_REQUIRE_AES_GCM',
+				// Added the 0.17.0 two-factor settings.
+				'VIP_SAML_REQUIRE_2FA',
+				'VIP_SAML_2FA_SCOPE',
+				'VIP_SAML_2FA_UNENROLLED',
 			],
 			ONE_WAY_SOURCE_SETTINGS
 		);

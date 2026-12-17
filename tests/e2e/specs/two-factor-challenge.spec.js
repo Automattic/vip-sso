@@ -103,7 +103,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		await signInToChallenge( page, BASE, USERNAME, { redirectTo: DEEP_LINK } );
 
 		// The challenge page: our form over Two Factor's own provider markup.
-		await expect( page.getByRole( 'heading', { name: 'Two-factor authentication' } ) ).toBeVisible();
+		await expect( page.getByRole( 'heading', { name: 'Two-factor authentication', level: 2 } ) ).toBeVisible(); // WP 7.1 also prints a screen-reader h1 with the title.
 		await expect( page.locator( '#authcode' ), 'a labeled one-time-code field' ).toHaveAttribute( 'autocomplete', 'one-time-code' );
 		await expect( page.getByLabel( 'Authentication Code:' ) ).toBeVisible();
 		await expect( page.getByRole( 'link', { name: 'Cancel sign-in' } ) ).toBeVisible();
@@ -270,7 +270,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		expect( await heartbeat.text(), 'the heartbeat does not see a logged-in user' ).not.toContain( '"wp-auth-check":true' );
 
 		const front = await request.get( `${ BASE }/`, { headers } );
-		expect( await front.text(), 'no admin bar on the front end' ).not.toContain( 'id="wpadminbar"' );
+		expect( await front.text(), 'no signed-in admin bar on the front end (an anonymous page can show a bar with no account node)' ).not.toContain( 'wp-admin-bar-my-account' );
 
 		// Posting to Two Factor's own endpoint does not mint a session: it knows nothing of our record.
 		const posted = await request.post( `${ BASE }/wp-login.php?action=validate_2fa`, {
@@ -298,7 +298,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		// Option off: a plain SSO sign-in, and its cookies.
 		const { secret } = seedTotp( CLI, userId );
 		await loginViaKeycloak( page, BASE, USERNAME );
-		const all = await context.cookies( BASE );
+		const all = await context.cookies(); // not ( BASE ): the auth cookie's path is /wp-admin, so a URL filter leaves it out.
 		const named = ( pattern ) => all.filter( ( c ) => pattern.test( c.name ) ).map( ( c ) => `${ c.name }=${ c.value }` ).join( '; ' );
 		const both = [ named( /^wordpress_[0-9a-f]{32}$/ ), named( /^wordpress_logged_in_[0-9a-f]{32}$/ ) ].join( '; ' );
 		const authOnly = named( /^wordpress_[0-9a-f]{32}$/ );
@@ -308,7 +308,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		// Control, option still off: the cookies are a working session.
 		const control = await request.get( `${ BASE }/wp-admin/`, { headers: { Cookie: both }, maxRedirects: 0 } );
 		expect( control.status(), 'control: the session opens wp-admin' ).toBe( 200 );
-		expect( await ( await request.get( `${ BASE }/`, { headers: { Cookie: loggedInOnly } } ) ).text(), 'control: the logged-in cookie alone shows the admin bar' ).toContain( 'id="wpadminbar"' );
+		expect( await ( await request.get( `${ BASE }/`, { headers: { Cookie: loggedInOnly } } ) ).text(), 'control: the logged-in cookie alone shows the signed-in admin bar' ).toContain( 'wp-admin-bar-my-account' );
 
 		// Turn the option on: the same session ends (D8), whichever cookie is sent.
 		setSettings( CLI, { require_2fa: true } );
@@ -319,7 +319,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 			expect( admin.status(), `wp-admin with ${ label } is redirected, not served` ).toBe( 302 );
 			expect( admin.headers().location || '', `wp-admin with ${ label } goes to sign-in` ).toMatch( /wp-login\.php/ );
 			const front = await request.get( `${ BASE }/`, { headers: { Cookie: header } } );
-			expect( await front.text(), `the front end with ${ label } shows no admin bar` ).not.toContain( 'id="wpadminbar"' );
+			expect( await front.text(), `the front end with ${ label } shows no signed-in admin bar` ).not.toContain( 'wp-admin-bar-my-account' );
 		}
 
 		const lines = await auditSince( WEB, before );
