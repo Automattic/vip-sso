@@ -435,7 +435,14 @@ echo "--- verifying SP metadata endpoints respond ---"
 for port in 8090 8092 8094 8096 8098 8102 8106 8210 8211 8212 8213; do
 	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
 		&& echo "SP metadata OK on ${port}" \
-		|| { echo "SP metadata endpoint did not respond as expected on ${port}" >&2; exit 1; }
+		|| {
+			echo "SP metadata endpoint did not respond as expected on ${port}" >&2
+			echo "--- response ---" >&2
+			curl -s -i "http://localhost:${port}/sso/metadata/" 2>&1 | head -40 >&2 || true
+			echo "--- container log ---" >&2
+			docker compose logs --tail 40 "$(docker compose ps --format '{{.Service}} {{.Ports}}' | awk -v p=":${port}->" 'index($0, p) { print $1; exit }')" >&2 || true
+			exit 1
+		}
 done
 
 cd "$SCRIPT_DIR"
