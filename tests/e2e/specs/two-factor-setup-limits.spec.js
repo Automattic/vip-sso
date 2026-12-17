@@ -286,7 +286,7 @@ test.describe( 'RT-P-03: one challenge form token is processed once; the fifth f
 			expect( challengeRecord( CLI, ids.editor ), 'a fresh challenge' ).toEqual( { exists: true, site: 1, outcome: 'challenge' } );
 			await submitCode( page, totp( secret ) );
 			await page.waitForURL( /\/wp-admin\//, { timeout: 20000 } );
-			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 		} finally {
 			await context.close();
 		}

@@ -423,7 +423,7 @@ class TwoFactorProvenanceTest extends TestCase {
 		$this->assertSame( 'challenge', outcome_for( $this->user() ) );
 	}
 
-	public function test_the_stamp_clears_after_a_passed_challenge_with_the_provider(): void {
+	public function test_a_pass_on_an_enroll_site_leaves_the_stamp_and_a_pass_on_a_refuse_site_clears_it(): void {
 		$this->enrolling( 2 );
 		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 2, 'vip_saml_2fa_setup' => time() + 3000, 'vip_saml_2fa_setup_via' => 'enroll' ] );
 		$this->enroll( [ self::TOTP ] );
@@ -431,15 +431,131 @@ class TwoFactorProvenanceTest extends TestCase {
 
 		$this->assertSame( [ self::TOTP ], enrolled_without_code( self::USER ) );
 
+		// R2-02: a passed challenge on an enroll site leaves the stamp.
 		$this->enrolling( 2 );
 		$this->assertStringContainsString( 'action=vip_sso_2fa', $this->acs() );
 		$response = $this->post_code( $this->challenge_token(), self::TOTP, '424242' );
 
 		$this->assertArrayHasKey( 'redirect', $response, 'the code passes' );
-		$this->assertSame( [], enrolled_without_code( self::USER ), 'and the provider is no longer stamped' );
+		$this->assertSame( [ self::TOTP ], enrolled_without_code( self::USER ), 'and the stamp stays' );
 
 		$session = end( $GLOBALS['__wp_sessions'][ self::USER ] );
 		$this->assertArrayHasKey( 'vip_saml_2fa', $session );
+
+		// So a refuse sibling still does not count the factor.
+		$this->request_ends();
+		$_COOKIE = [];
+		$this->strict( 3 );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+		$this->assertStringStartsWith( 'REFUSED', $this->acs() );
+
+		// A pass on a refuse site clears the provider's stamp. A stamped provider is not offered there,
+		// so a filter that hands it back is the only way to reach complete() with it.
+		$GLOBALS['__wp_filters'] = [];
+		$record                  = [ 'site' => 3, 'redirect' => 'https://example.com/wp-admin/', 'saml' => [] ];
+		$provider                = new class() {
+			public function get_key() {
+				return 'Two_Factor_Totp';
+			}
+		};
+		complete( $this->user(), $record, $provider );
+
+		$this->assertSame( [], enrolled_without_code( self::USER ), 'a pass on a refuse site clears it' );
+	}
+
+	public function test_a_pass_on_a_site_that_does_not_require_the_factor_leaves_the_stamp(): void {
+		$this->on_site( 2, [] );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 2 ] );
+		$this->enroll( [ self::TOTP ] );
+		$this->request_ends();
+
+		$record   = [ 'site' => 2, 'redirect' => 'https://example.com/wp-admin/', 'saml' => [] ];
+		$provider = new class() {
+			public function get_key() {
+				return 'Two_Factor_Totp';
+			}
+		};
+		$this->on_site( 2, [] );
+		complete( $this->user(), $record, $provider );
+
+		$this->assertSame( [ self::TOTP ], enrolled_without_code( self::USER ) );
+	}
+
+	// --- verify 0.17.0 r2: R2-01, the residuals ------------------------------------
+
+	/**
+	 * R2-01. Two Factor 0.14.2 gives the session `two-factor-login` with an empty
+	 * provider, and no code, when 2FA is first enabled from a non-2FA session. Removing then
+	 * re-adding a provider in that session must not look like a code session.
+	 */
+	public function test_r2_01_removing_then_re_adding_totp_in_an_option_off_session_keeps_the_stamp(): void {
+		$this->on_site( 2, [] );
+		$token = $this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 2 ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+		$this->assertEqualsCanonicalizing( [ self::TOTP, self::BACKUP ], enrolled_without_code( self::USER ) );
+
+		// Two Factor's own session update after a first enable (class-two-factor-core.php 2131-2136).
+		$GLOBALS['__wp_sessions'][ self::USER ][ $token ]['two-factor-provider'] = '';
+		$GLOBALS['__wp_sessions'][ self::USER ][ $token ]['two-factor-login']    = time();
+
+		$this->enroll( [ self::BACKUP ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+
+		$this->assertEqualsCanonicalizing( [ self::TOTP, self::BACKUP ], enrolled_without_code( self::USER ), 'the stamp stays' );
+		$this->request_ends();
+
+		$this->strict( 3 );
+		$this->assertSame( [], challenge_providers( $this->user() ) );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+		$this->assertStringStartsWith( 'REFUSED', $this->acs() );
+		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'], 'the refuse site refuses' );
+	}
+
+	public function test_r2_01_a_session_marker_with_an_excluded_provider_does_not_clear(): void {
+		$this->on_site( 2, [] );
+		$token = $this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 2 ] );
+		$this->enroll( [ self::TOTP ] );
+
+		$GLOBALS['__wp_sessions'][ self::USER ][ $token ]['two-factor-provider'] = 'Two_Factor_Email';
+		$GLOBALS['__wp_sessions'][ self::USER ][ $token ]['two-factor-login']    = time();
+
+		$this->enroll( [ self::BACKUP ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+
+		$this->assertContains( self::TOTP, enrolled_without_code( self::USER ), 'a marker with an excluded provider is not a code' );
+	}
+
+	/** The verifier's faithful PoC (verify 0.17.0 r2, VerifyR2Poc04ResidualTest), ported: the attack is now refused. */
+	public function test_r2_poc_04_residual_a_is_refused(): void {
+		$this->on_site( 2, [] );
+		$token = $this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 2 ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+		$GLOBALS['__wp_sessions'][ self::USER ][ $token ]['two-factor-provider'] = '';
+		$GLOBALS['__wp_sessions'][ self::USER ][ $token ]['two-factor-login']    = time();
+		$this->enroll( [ self::BACKUP ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+		$this->request_ends();
+
+		$this->strict( 3 );
+		$this->assertStringStartsWith( 'REFUSED', $this->acs() );
+		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'] );
+	}
+
+	/** The verifier's residual B, ported: an enroll sibling's pass no longer launders the stamp. */
+	public function test_r2_poc_04_residual_b_is_refused(): void {
+		$this->enrolling( 2 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 2, 'vip_saml_2fa_setup' => time() + 3000, 'vip_saml_2fa_setup_via' => 'enroll' ] );
+		$this->enroll( [ self::TOTP ] );
+		$this->request_ends();
+
+		$this->enrolling( 2 );
+		$this->assertStringContainsString( 'action=vip_sso_2fa', $this->acs() );
+		$this->post_code( $this->challenge_token(), self::TOTP, '424242' );
+		$this->request_ends();
+		$_COOKIE = [];
+
+		$this->strict( 3 );
+		$this->assertStringStartsWith( 'REFUSED', $this->acs() );
 	}
 
 	public function test_the_stamp_stays_after_a_failed_challenge(): void {

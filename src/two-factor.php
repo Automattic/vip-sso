@@ -980,8 +980,10 @@ function complete( $user, array $record, $provider = null, array $extra = array(
 	end_challenge( $user_id );
 	clear_challenge_cookie();
 
-	if ( '' !== $key ) {
-		// A passed challenge with this provider proves the code works here (RT-P-02).
+	if ( '' !== $key && required() && 'refuse' === unenrolled_mode() ) {
+		// A passed challenge with this provider on a site that requires 2FA in
+		// refuse mode proves the code works here (RT-P-02). A pass on an enroll
+		// site or a site that does not require it leaves the stamp (verify r2, R2-02).
 		delete_user_meta( $user_id, UNVERIFIED_META, $key );
 	}
 
@@ -1260,8 +1262,11 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
  * administrator's pass allowed), a SAML session without a code or a session
  * that cannot be read, and `leave` otherwise (no session at all: WP-CLI, cron,
  * an application password; a password session on a site that requires it; a
- * pass setup session). A session passed a code when it carries
- * `vip_saml_2fa` (this challenge) or `two-factor-login` (Two Factor's own).
+ * pass setup session). A session passed a code when
+ * TwoFactorSetup\session_passed_a_counted_factor() says so: `vip_saml_2fa`
+ * (this challenge), or Two Factor's `two-factor-login` with a provider that
+ * is set and not excluded. Two Factor writes `two-factor-login` with an empty
+ * provider and no code when 2FA is first enabled (verify 0.17.0 r2, R2-01).
  *
  * @return string `stamp`, `clear` or `leave`.
  */
@@ -1279,7 +1284,7 @@ function enrollment_decision() {
 	foreach ( array_keys( $tokens ) as $token ) {
 		$session = '' === (string) $token ? null : $manager->get( (string) $token );
 
-		if ( is_array( $session ) && ( ! empty( $session[ SESSION_COMPLETE ] ) || ! empty( $session['two-factor-login'] ) ) ) {
+		if ( is_array( $session ) && \WPVIP\SSO\TwoFactorSetup\session_passed_a_counted_factor( $session ) ) {
 			continue;
 		}
 

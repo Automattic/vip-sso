@@ -399,7 +399,7 @@ test.describe( '10. scope admins', () => {
 			const page = await plain.newPage();
 			await loginViaKeycloak( page, BASE, EDITOR );
 			expect( page.url(), 'no challenge' ).not.toContain( `action=${ CHALLENGE_ACTION }` );
-			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 			cookie = await cookieHeaderFor( plain, BASE );
 
 			// It is accepted only while the user stays out of scope.
@@ -429,7 +429,7 @@ test.describe( '10. scope admins', () => {
 			clearTotpHistory( CLI, ids.editor );
 			await submitCode( page, totp( secret ) );
 			await page.waitForURL( /\/wp-admin\//, { timeout: 15000 } );
-			await expect( page.locator( '#wpadminbar' ) ).toBeVisible();
+			await expect( page.locator( '#wp-admin-bar-my-account' ) ).toBeVisible();
 		} finally {
 			await enrolled.close();
 		}

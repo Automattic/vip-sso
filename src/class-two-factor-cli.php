@@ -165,7 +165,7 @@ class Two_Factor_CLI {
 			foreach ( $ids as $id ) {
 				$user = get_userdata( $id );
 
-				if ( ! $user || TwoFactor\accepted_providers( $user ) || ! TwoFactor\user_in_scope( $user ) ) {
+				if ( ! $user || TwoFactor\challenge_providers( $user ) || ! TwoFactor\user_in_scope( $user ) ) {
 					continue;
 				}
 
@@ -321,8 +321,9 @@ class Two_Factor_CLI {
 
 	/**
 	 * The provider types that count as a factor for one user: exactly what the
-	 * challenge accepts, through TwoFactor\accepted_providers(), so the
-	 * vip_sso_two_factor_accepted_providers filter is applied.
+	 * this site's challenge counts, through TwoFactor\challenge_providers(): the
+	 * vip_sso_two_factor_accepted_providers filter is applied, and in refuse
+	 * mode so are the stamps (factors enrolled without a code are listed apart).
 	 *
 	 * @param \WP_User $user The user.
 	 * @return string
@@ -332,9 +333,15 @@ class Two_Factor_CLI {
 			return 'n/a';
 		}
 
-		$keys = TwoFactor\accepted_providers( $user );
+		$keys    = TwoFactor\challenge_providers( $user );
+		$stamped = array_values( array_diff( TwoFactor\accepted_providers( $user ), $keys ) );
+		$text    = $keys ? implode( ', ', $keys ) : 'none';
 
-		return $keys ? implode( ', ', $keys ) : 'none';
+		if ( $stamped ) {
+			$text .= ' (enrolled without a code on another site, not counted here: ' . implode( ', ', $stamped ) . ')';
+		}
+
+		return $text;
 	}
 
 	/**
