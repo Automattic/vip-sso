@@ -346,6 +346,55 @@ class BindingScopeAfterIdpRemovalTest extends TestCase {
 		$this->assertSame( array(), $GLOBALS['wpdb']->replay_rows( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK ), 'no registry write, no lock taken' );
 	}
 
+	public function test_the_add_path_writes_the_registry_when_the_lock_cannot_be_taken(): void {
+		// Another request holds the registry lock before this one binds an account under brand-b.
+		$GLOBALS['wpdb']->seed_replay( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK, 'bound-idps', time() + 30 );
+
+		$entity_b = $this->bound_under_brand_b();
+
+		$this->assertSame( 'brand-b', \WPVIP\SSO\Identity\bound_idp_registry( true )[ $entity_b ]['key'], 'remembering wins over waiting (PR-01)' );
+		$this->assertNotNull( $GLOBALS['wpdb']->replay_row( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK, 'bound-idps' ), 'and the other holder\'s lock row is untouched' );
+	}
+
+	public function test_reads_go_to_the_primary_once_the_registry_lock_is_held_and_before_the_lookup(): void {
+		$stub = new class() extends VIP_SSO_Test_Store_Wpdb {
+			/** @var int[] Statements issued so far, at each send_reads_to_masters() call. */
+			public $pinned_at = array();
+
+			public function send_reads_to_masters() {
+				$this->pinned_at[] = count( $this->queries );
+			}
+		};
+
+		$GLOBALS['wpdb'] = $stub;
+
+		$entity_b = $this->bound_under_brand_b();
+
+		$this->assertNotSame( array(), $stub->pinned_at, 'pinned when the add path wrote under the lock' );
+		$this->assertGreaterThan( 0, $stub->pinned_at[0], 'after the lock was taken' );
+
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+		$this->assertTrue( clear_binding( 9 ) );
+		reset_request_state();
+
+		$stub->pinned_at = array();
+		$stub->queries   = array();
+		$this->assertTrue( idp_scoped() );
+
+		$lookup = array_keys( $this->holder_lookups_at( $stub->queries ) );
+
+		$this->assertNotSame( array(), $lookup, 'the holder lookup ran' );
+		$this->assertNotSame( array(), $stub->pinned_at );
+		$this->assertLessThanOrEqual( $lookup[0], $stub->pinned_at[0], 'pinned before the holder lookup' );
+		$this->assertSame( '', removed_idp_key( $entity_b ) );
+	}
+
+	/** @return array<int,string> Holder lookups by their position in $queries. */
+	private function holder_lookups_at( array $queries ): array {
+		return array_filter( $queries, static fn( $sql ) => 0 === strpos( $sql, 'SELECT 1 FROM' ) );
+	}
+
 	public function test_noting_an_idp_takes_and_gives_back_the_registry_lock_and_keeps_what_another_request_wrote(): void {
 		$this->bound_under_brand_b();
 

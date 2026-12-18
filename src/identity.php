@@ -1161,10 +1161,12 @@ const BOUND_LOCK_TRIES = 5;
  * read, write it, release. $apply gets the fresh registry and returns the new
  * one, or null for no change.
  *
- * When the lock cannot be had, an add-only caller ($unlocked) still writes
- * from a fresh read right before the write (a missed IdP would reopen PR-01,
- * so remembering wins over waiting); a caller that forgets or ages an entry
- * does nothing, which keeps the IdP remembered.
+ * When the lock cannot be had, an add-only caller ($unlocked: the add path
+ * and the unbind recheck) still writes from a fresh read right before the
+ * write (a missed IdP would reopen PR-01, so remembering wins over waiting);
+ * the caller that forgets or refreshes an entry does nothing, which keeps the
+ * IdP remembered. Once the lock is held, reads go to the primary on VIP
+ * (Store\reads_to_primary()), so the fresh read is current.
  *
  * @param callable $apply    function ( array $fresh ): ?array.
  * @param bool     $unlocked Whether to write without the lock when it cannot be had.
@@ -1193,6 +1195,10 @@ function update_bound_idp_registry( callable $apply, $unlocked ) {
 	}
 
 	try {
+		if ( $token > 0 ) {
+			\WPVIP\SSO\Store\reads_to_primary();
+		}
+
 		$fresh = bound_idp_registry( true );
 		$next  = $apply( $fresh );
 
@@ -1389,10 +1395,10 @@ function unloaded_bound_idps( $reset = false ) {
 
 	if ( array() !== $looks ) {
 		// Applied to a fresh read under the lock: only the entries this request looked up, and only while unchanged since (an unbind or a new binding in between wins).
-		$forgotten = array();
+		$written = null;
 
 		update_bound_idp_registry(
-			static function ( array $fresh ) use ( $looks, $now, &$forgotten ) {
+			static function ( array $fresh ) use ( $looks, $now, &$written ) {
 				$changed = false;
 
 				foreach ( $looks as $entity => $look ) {
@@ -1404,20 +1410,28 @@ function unloaded_bound_idps( $reset = false ) {
 						$fresh[ $entity ]['at'] = $now;
 					} else {
 						unset( $fresh[ $entity ] );
-						$forgotten[] = $entity;
 					}
 
 					$changed = true;
 				}
+
+				// The registry as it stands after this write (or unchanged), under the lock.
+				$written = $fresh;
 
 				return $changed ? $fresh : null;
 			},
 			false
 		);
 
-		// An IdP the registry just forgot is not reported as unloaded-but-bound.
-		foreach ( $forgotten as $entity ) {
-			unset( $out[ $entity ] );
+		// The answer is built from the registry as written, so an entry another request added meanwhile counts, and a forgotten one does not (verify 0.18.0 r3 R3-01).
+		if ( is_array( $written ) ) {
+			$out = array();
+
+			foreach ( $written as $entity => $row ) {
+				if ( ! in_array( (string) $entity, $loaded, true ) ) {
+					$out[ (string) $entity ] = $row['key'];
+				}
+			}
 		}
 	}
 

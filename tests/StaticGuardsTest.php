@@ -52,7 +52,7 @@ class StaticGuardsTest extends TestCase {
 	// ---- R13: the store is the only file that touches the database ----
 
 	/** The `$wpdb` members the store may use. */
-	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_col', 'last_error', 'usermeta', 'get_charset_collate', 'base_prefix', 'esc_like' );
+	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_col', 'last_error', 'usermeta', 'get_charset_collate', 'base_prefix', 'esc_like', 'send_reads_to_masters' );
 
 	/**
 	 * The one read outside the plugin's own tables (red-team 0.12.1 PR-02,
