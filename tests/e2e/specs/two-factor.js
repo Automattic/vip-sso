@@ -39,6 +39,7 @@ const USER_META_KEYS = [
 	'_two_factor_nonce',
 	CHALLENGE_META,
 	'_vip_sso_2fa_setup_pass',
+	'_vip_sso_2fa_trust',
 ];
 
 // --- TOTP ------------------------------------------------------------------------

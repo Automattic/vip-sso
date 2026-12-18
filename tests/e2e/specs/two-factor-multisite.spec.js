@@ -337,6 +337,10 @@ test.describe( '13b. per-site mode: the option on one site refuses a sibling\'s 
 		await setUserGroups( request, USERNAME, GROUPS );
 		setSettings( CLI, { require_2fa: true }, FORCED );
 		const { secret } = seedTotp( CLI, id );
+		// A WP-CLI enable writes a trust row no site counts (by design), and this site is already
+		// in refuse mode. The user stands for one who enrolled before the roll-out: no row is a
+		// factor that predates trust tracking, so every site counts it (R4-02).
+		evalJson( CLI, `delete_user_meta( ${ id }, "_vip_sso_2fa_trust" ); echo "E2E:true";`, FORCED );
 
 		const context = await browser.newContext();
 		try {

@@ -28,7 +28,7 @@
  *    factor enabled on a sibling site is held on every site. There, and only
  *    there, a site in `refuse` mode counts a provider only if this site is in
  *    the provider's trust list, or the provider was enabled before this site
- *    turned the requirement on (challenge_providers()). Enabling a provider
+ *    entered `refuse` mode with the requirement on (challenge_providers()). Enabling a provider
  *    resets its list (note_enrollment()); a user confirms an existing one for
  *    this site with one code in a pass setup session (TwoFactorSetup). On a
  *    single site and in network mode nothing is tracked and every accepted
@@ -87,7 +87,7 @@ const ENABLED_PROVIDERS_META = '_two_factor_enabled_providers';
  */
 const TRUST_META = '_vip_sso_2fa_trust';
 
-/** Per-site option: when this site first required two-factor (the roll-out cut-off). */
+/** Per-site option: when this site entered `refuse` mode with two-factor required (the roll-out cut-off). */
 const REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
 
 /** Session keys this feature owns. */
@@ -237,8 +237,8 @@ function accepted_providers( $user ) {
  * The provider keys the challenge offers and the outcome counts on this site:
  * accepted_providers(), and where trust is tracked (a site in `refuse` mode on
  * a network in per-site mode) only those this site counts: this site is in the
- * provider's trust list, or the provider was enabled before this site turned
- * the requirement on (the roll-out grandfather). Elsewhere every accepted
+ * provider's trust list, or the provider was enabled before this site entered
+ * `refuse` mode with the requirement on (the roll-out grandfather). Elsewhere every accepted
  * provider counts. A factor an IdP-account holder added from a sibling site
  * is therefore not a factor here (RT-P-02).
  *
@@ -1240,12 +1240,18 @@ function tracking_trust() {
 }
 
 /**
- * When this site first required two-factor, as a timestamp: 0 when it does
- * not. The settings screen records the time when it turns the option on
- * (note_settings_updated()); a constant, VIP_SSO_CONFIG key or environment
- * variable has no save event, so the first time this site sees the
- * requirement on is recorded here, once (add_option never overwrites, so the
- * first writer wins).
+ * When this site entered `refuse` mode with two-factor required, as a
+ * timestamp: 0 when it is not in that state. This is the roll-out grandfather
+ * line: a provider enabled before it counts (provider_counts_here()). Turning
+ * the requirement on in `enroll` mode does not start it, and neither does
+ * leaving `refuse` and coming back: the time is the moment `required()` and
+ * `unenrolled_mode() === 'refuse'` last became true together. The settings
+ * screen records and clears it (note_requirement_change()); a constant,
+ * VIP_SSO_CONFIG key or environment variable has no save event, so the first
+ * time this site is seen in that state is recorded here, once (add_option
+ * never overwrites, so the first writer wins).
+ *
+ * The option keeps its pre-release name (`vip_sso_2fa_required_since`).
  *
  * @return int
  */
@@ -1256,7 +1262,7 @@ function required_since() {
 		return $since;
 	}
 
-	if ( ! required() ) {
+	if ( ! required() || 'refuse' !== unenrolled_mode() ) {
 		return 0;
 	}
 
@@ -1274,8 +1280,8 @@ function required_since() {
  * @param string $option Option name.
  * @param mixed  $value  New value.
  */
-function note_settings_added( $option = '', $value = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes both.
-	note_requirement_change( array(), $value );
+function note_settings_added( $option = '', $value = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes both.
+	note_requirement_change();
 }
 
 /**
@@ -1284,34 +1290,26 @@ function note_settings_added( $option = '', $value = null ) { // phpcs:ignore Ge
  * @param mixed $old Stored value before the save.
  * @param mixed $updated Value saved.
  */
-function note_settings_updated( $old = null, $updated = null ) {
-	note_requirement_change( $old, $updated );
+function note_settings_updated( $old = null, $updated = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes both.
+	note_requirement_change();
 }
 
 /**
- * Record the time a site's screen setting turns two-factor on, and forget it
- * when the setting turns off (per-site mode only). A constant that still
- * requires it keeps its time.
- *
- * @param mixed $old Settings before.
- * @param mixed $updated Settings after.
+ * Record the time a site enters `refuse` mode with two-factor required, and
+ * forget it when either stops being true (per-site mode only). Judged on the
+ * settings as they now stand, constants and environment included: a constant
+ * that still holds the site in `refuse` keeps its time. Enroll-mode
+ * enrollments made before a switch to `refuse` are older than the new time,
+ * so they count; enrollments made on a weaker sibling after it do not.
  */
-function note_requirement_change( $old, $updated ) {
+function note_requirement_change() {
 	if ( ! tracks_enrollment() ) {
 		return;
 	}
 
-	$was    = is_array( $old ) && true === \WPVIP\SSO\parse_flag( $old['require_2fa'] ?? false );
-	$now    = is_array( $updated ) && true === \WPVIP\SSO\parse_flag( $updated['require_2fa'] ?? false );
-	$pinned = true === \WPVIP\SSO\env_flag( 'VIP_SAML_REQUIRE_2FA' );
-
-	if ( $now && ! $was ) {
-		if ( $pinned ) {
-			add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
-		} else {
-			update_option( REQUIRED_SINCE_OPTION, time(), 'no' );
-		}
-	} elseif ( $was && ! $now && ! $pinned ) {
+	if ( required() && 'refuse' === unenrolled_mode() ) {
+		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
+	} else {
 		delete_option( REQUIRED_SINCE_OPTION );
 	}
 }
@@ -1370,9 +1368,9 @@ function trust_by_provider( $user_id ) {
 
 /**
  * Whether this site counts a provider, given the user's trust entries and
- * this site's turn-on time: the provider has no entry (it was enabled before
- * trust was tracked), this site is in its list, or it was enabled before this
- * site turned the requirement on.
+ * the time this site entered `refuse` mode: the provider has no entry (it was
+ * enabled before trust was tracked), this site is in its list, or it was
+ * enabled before that time.
  *
  * @param string  $key   Provider key.
  * @param array[] $trust trust_by_provider().
@@ -1512,9 +1510,11 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
  * password, a session without a code, one that cannot be read, a setup
  * session `enroll` mode allowed).
  *
- * A session passed a code when TwoFactorSetup\session_passed_a_counted_factor()
- * says so. The provider it passed with must be one this site counts, so a code
- * from an untrusted provider proves nothing (verify 0.17.0 r3, R3-01).
+ * A session passed a code on this site when it carries `vip_saml_2fa` for this
+ * site with the provider recorded at completion (judged from the session, never
+ * the live enabled list: R4-01). A session that only has Two Factor's own login
+ * is judged on the enabled list: the provider it passed with must be one this
+ * site counts, so a code from an untrusted provider proves nothing (R3-01).
  *
  * @return int[] Site IDs.
  */
@@ -1537,6 +1537,23 @@ function enrollment_trusted_sites() {
 			return array();
 		}
 
+		// A code passed through this plugin's challenge on this site: the session
+		// recorded the provider when it completed, and the challenge only takes a
+		// provider this site counted. That record stands while the provider's
+		// meta is rewritten (a reset turns it off first, then on again), so the
+		// live enabled list is not asked (verify 0.17.0 r4, R4-01).
+		if ( ! empty( $session[ SESSION_COMPLETE ] ) ) {
+			$passed = (string) ( $session['two-factor-provider'] ?? '' );
+
+			if ( isset( $session['vip_saml_site'] ) && '' !== $passed && ! in_array( $passed, EXCLUDED_PROVIDERS, true ) ) {
+				continue;
+			}
+
+			return array();
+		}
+
+		// Two Factor's own login (no record of what this site counted): judged on
+		// the enabled list, so a code from an untrusted provider proves nothing.
 		if ( \WPVIP\SSO\TwoFactorSetup\session_passed_a_counted_factor( $session ) ) {
 			if ( null === $counted ) {
 				$actor   = get_userdata( $user_id );
