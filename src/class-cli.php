@@ -882,8 +882,8 @@ class CLI {
 	 * source and dates, never an email address, login or NameID, and always the
 	 * true count. The idp column is the key of the identity provider the
 	 * binding was made under (`primary`, or an additional provider's key, the
-	 * value --idp takes), `not loaded` when that provider is no longer loaded,
-	 * or - when none is recorded (a binding written before 0.8.0: with per-site
+	 * value --idp takes), `removed:<key>` when that provider is no longer loaded
+	 * (never `primary`), or - when none is recorded (a binding written before 0.8.0: with per-site
 	 * SSO configs an administrator-level account with none cannot sign in until
 	 * it is bound again). The entity_id column is that provider's entity ID,
 	 * redacted, or - when none is recorded. The cert column is the
@@ -956,7 +956,7 @@ class CLI {
 		$matching = array();
 
 		foreach ( $overview as $id => $row ) {
-			if ( $this->status_matches( $row, $status ) && ( '' === $idp || Identity\idp_key_for( $row['idp'] ) === $idp ) ) {
+			if ( $this->status_matches( $row, $status ) && ( '' === $idp || ( '' === $row['idp'] ? Idps\PRIMARY : Identity\loaded_idp_key( $row['idp'] ) ) === $idp ) ) {
 				$matching[] = $id;
 			}
 		}
@@ -1035,12 +1035,19 @@ class CLI {
 	 * ID a binding recorded.
 	 *
 	 * @param string $idp entityId.
-	 * @return string The key, or `not loaded` when no loaded identity provider has it.
+	 * @return string The key, or `removed:<key>` when no loaded identity provider has it (`removed` when the key
+	 *                is not remembered). Never `primary` for an identity provider the primary does not name.
 	 */
 	private function idp_column( $idp ) {
-		$key = Identity\idp_key_for( $idp );
+		$key = Identity\loaded_idp_key( $idp );
 
-		return '' === $key ? 'not loaded' : Preflight\terminal_safe( $key );
+		if ( '' !== $key ) {
+			return Preflight\terminal_safe( $key );
+		}
+
+		$removed = Identity\removed_idp_key( $idp );
+
+		return '' === $removed ? 'removed' : 'removed:' . Preflight\terminal_safe( $removed );
 	}
 
 	/**

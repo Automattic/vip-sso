@@ -2056,6 +2056,12 @@ function attach_saml_session_flag( $session, $user_id = 0 ) {
 	if ( count( \WPVIP\SSO\Idps\all() ) > 1 ) {
 		$idp                     = \WPVIP\SSO\Idps\active();
 		$session['vip_saml_idp'] = null === $idp ? \WPVIP\SSO\Idps\PRIMARY : $idp['key'];
+
+		// Which identity the key named when the session began, so an entry edited in place or a key used again for
+		// another IdP does not keep the old IdP's sessions (red team 0.18.0 CH-02).
+		if ( null !== $idp && \WPVIP\SSO\Idps\PRIMARY !== $idp['key'] ) {
+			$session['vip_saml_idp_id'] = idp_session_identity( $idp );
+		}
 	}
 
 	// What a LogoutRequest to the IdP must name later (single_logout_at_idp()).
@@ -2381,10 +2387,81 @@ function session_idp( $user_id, $token ) {
 }
 
 /**
+ * The identity a session recorded for its IdP (idp_session_identity()).
+ *
+ * @param int    $user_id User ID.
+ * @param string $token   Session token.
+ * @return mixed '' when none.
+ */
+function session_idp_identity( $user_id, $token ) {
+	if ( ! $user_id || '' === $token || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return '';
+	}
+
+	$session = \WP_Session_Tokens::get_instance( (int) $user_id )->get( $token );
+
+	return is_array( $session ) ? ( $session['vip_saml_idp_id'] ?? '' ) : '';
+}
+
+/**
+ * What a session records of the additional IdP that signed it in: the entity
+ * ID and the fingerprints of the signing certificates the entry held.
+ *
+ * @param array $entry An additional IdP's registry entry.
+ * @return array{entity: string, certs: string[]}
+ */
+function idp_session_identity( array $entry ) {
+	$certs = array();
+
+	foreach ( (array) ( $entry['certs'] ?? array() ) as $cert ) {
+		$fingerprint = signing_cert_fingerprint( $cert );
+
+		if ( '' !== $fingerprint ) {
+			$certs[] = $fingerprint;
+		}
+	}
+
+	return array(
+		'entity' => (string) ( $entry['entity_id'] ?? '' ),
+		'certs'  => array_values( array_unique( $certs ) ),
+	);
+}
+
+/**
+ * Whether an additional IdP's loaded entry is still the identity a session
+ * was started under: the same entity ID, and at least one signing certificate
+ * the session saw (a rotation that keeps the old certificate beside the new
+ * one keeps the session, a replacement that drops it does not). A session
+ * that records no identity (one from before it was recorded) is judged by its
+ * key alone.
+ *
+ * @param mixed $recorded The session's `vip_saml_idp_id`.
+ * @param array $entry    The loaded entry under the session's key.
+ * @return bool
+ */
+function session_idp_identity_holds( $recorded, array $entry ) {
+	if ( ! is_array( $recorded ) || ! is_string( $recorded['entity'] ?? null ) ) {
+		return true;
+	}
+
+	$now = idp_session_identity( $entry );
+
+	if ( ! hash_equals( $recorded['entity'], $now['entity'] ) ) {
+		return false;
+	}
+
+	$seen = array_filter( (array) ( $recorded['certs'] ?? array() ), 'is_string' );
+
+	return array() === $seen || array() !== array_intersect( $seen, $now['certs'] );
+}
+
+/**
  * Whether a forced site must refuse the session behind this request's cookie
  * because the IdP that started it is no longer loaded (an IdP removed or
- * disabled, or never valid on this scope). Trust in that IdP ended with its
- * entry, so its sessions end with it; a site that does not force SSO keeps
+ * disabled, or never valid on this scope) or is no longer the same IdP (its
+ * entity ID changed, or none of its certificates the session saw is left, or
+ * the key names another IdP now). Trust in that IdP ended with its entry, so
+ * its sessions end with it; a site that does not force SSO keeps
  * them, as it keeps password sessions. A session with no recorded IdP is the
  * primary's and never refused here. Reads only the session tokens core's
  * cookie validation already loaded.
@@ -2399,7 +2476,14 @@ function should_refuse_session_of_unloaded_idp( $user_id ) {
 		$idp = session_idp( $user_id, (string) $token );
 
 		// Loads no primary(): its label may translate, and translation resolves the user (PB-1).
-		if ( '' === $idp || \WPVIP\SSO\Idps\PRIMARY === $idp || isset( \WPVIP\SSO\Idps\load()['loaded'][ $idp ] ) ) {
+		if ( '' === $idp || \WPVIP\SSO\Idps\PRIMARY === $idp ) {
+			continue;
+		}
+
+		// Loaded under that key, and still the IdP the session began at (same entity ID, a certificate in common).
+		$entry = \WPVIP\SSO\Idps\load()['loaded'][ $idp ] ?? null;
+
+		if ( is_array( $entry ) && session_idp_identity_holds( session_idp_identity( $user_id, (string) $token ), $entry ) ) {
 			continue;
 		}
 
