@@ -1280,7 +1280,7 @@ function required_since() {
  * @param string $option Option name.
  * @param mixed  $value  New value.
  */
-function note_settings_added( $option = '', $value = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes both.
+function note_settings_added( $option = '', $value = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes both.
 	note_requirement_change();
 }
 
@@ -1290,7 +1290,7 @@ function note_settings_added( $option = '', $value = null ) { // phpcs:ignore Ge
  * @param mixed $old Stored value before the save.
  * @param mixed $updated Value saved.
  */
-function note_settings_updated( $old = null, $updated = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes both.
+function note_settings_updated( $old = null, $updated = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes both.
 	note_requirement_change();
 }
 
