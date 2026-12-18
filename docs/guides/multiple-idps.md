@@ -37,7 +37,9 @@ Each IdP has a **key**: a short name you choose, such as `partner`. The primary 
 3. The response comes back to `/sso/verify`. The site finds the IdP by the one `Issuer` in the response, compared byte for byte with the configured entity IDs, and verifies the response with that IdP's certificates only. A response from an `Issuer` that no IdP owns is refused as `idp_unknown`.
 4. The site checks that the email address in the response belongs to a domain that this IdP serves, then matches or creates the account, binds it to this IdP, and maps roles with this IdP's role map.
 
-The choice is locked for the whole request. Nothing the browser sends afterward can switch a response to another IdP's settings. A sign-in that you start at one IdP cannot be finished with a response from another: the start record carries a tag of the IdP, and a response for a different one is refused as `unbound_request`.
+The choice is locked for the whole request. Nothing the browser sends afterward can switch a response to another IdP's settings. With `VIP_SAML_REJECT_UNSOLICITED` on, a sign-in that you start at one IdP cannot be finished with a response from another: the start record carries a tag of the IdP, and a response for a different one is refused as `unbound_request`.
+
+With `VIP_SAML_REJECT_UNSOLICITED` off, which is the default, no start record is kept, so that tag does not exist. Any loaded IdP can then post a response that the site accepts without a start, as it accepts an IdP-initiated sign-in from the primary. That is login cross-site request forgery: a person who has an account at any loaded IdP can have a victim's browser sign the victim in to that person's own account. It gives no access to anyone else's account. Turn `VIP_SAML_REJECT_UNSOLICITED` on when you load more than one IdP, unless a site depends on sign-in that starts at an IdP.
 
 With one IdP offered on a site, nothing in the sign-in changes and nothing is read from the request.
 
@@ -52,7 +54,7 @@ You can add an IdP on the **SSO identity providers** screen, or in code.
 3. Under **Identity provider**, enter a **Key** and a **Label**. Optionally paste the IdP's metadata, which fills only the fields that are still empty.
 4. Under **Sign-in**, enter the **Entity ID**, the **Sign-in URL** and the **Signing certificate**. Add a **Next signing certificate** only while the IdP rotates its certificate.
 5. Under **Accounts**, enter the **Email domains** this IdP serves. At least one is required.
-6. Under **Roles**, enter the **Group attribute** and the **Role map**, or leave both empty to give every person the default role.
+6. Under **Roles**, enter the **Group attribute** and the **Role map**, or leave both empty. Read [Per-IdP role maps](#per-idp-role-maps) first: an empty map behaves differently with `VIP_SAML_MANAGE_ROLES` on and off.
 7. On a multisite in network mode, under **Sites**, choose the sites that offer this IdP, or leave it empty for all sites.
 8. Select **Add identity provider**. To change one later, select **Edit** next to it and select **Save identity provider**. The key cannot change once saved.
 
@@ -126,7 +128,9 @@ This is the control that keeps one IdP's administrator from signing in as someon
 
 Each additional IdP has its own **Group attribute** and **Role map**. The primary IdP keeps the settings it has today, on the settings screen or in `VIP_SAML_ROLE_MAP`.
 
-- An IdP with an empty role map gives every person the default role and changes no role. It never uses the primary's map.
+- An IdP with an empty role map never uses the primary's map. What it does depends on `VIP_SAML_MANAGE_ROLES`:
+  - **`VIP_SAML_MANAGE_ROLES` on (`true`).** Every sign-in resets the person's roles to the VIP default role (`VIP_SAML_DEFAULT_ROLE`, else the Default role setting). A role someone gave by hand is replaced at the next sign-in. In network mode Super Admin is revoked at the next sign-in too.
+  - **`VIP_SAML_MANAGE_ROLES` off or not set.** The IdP changes no role of an existing account. A new account gets the default role of the site where it signs in. Emptying a role map therefore does not take back a role the map granted earlier, Super Admin included. Revoke those roles by hand, for example with `wp user remove-role` and `wp super-admin remove`, and check `wp vip-sso preflight` (`idp_roles`).
 - The role map has the same format as the primary's. Read [Role mapping](role-mapping.md).
 - `VIP_SAML_MANAGE_ROLES` is one site-wide switch. While it is off, no IdP maps roles, and preflight warns when an additional IdP has a map.
 - `VIP_SAML_DEFAULT_ROLE` is shared, but for an additional IdP the `superadmin` keyword is removed at any depth. An additional IdP can grant Super Admin only through its own role map, and `wp vip-sso preflight` names the groups that map to an administrator-level role or to `superadmin` in the `idp_roles` check.
@@ -138,7 +142,7 @@ Each additional IdP has its own **Group attribute** and **Role map**. The primar
 
 When more than one IdP is offered on a site, the login screen shows one button for each, named **Sign in with** and the IdP's label, in place of the single SSO button. Each button has the ID `login-via-sso-<key>` and the class `vip-sso-login-list` on its list. The label of the primary IdP is `VIP_SAML_IDP_LABEL` (or `idp_label` in `VIP_SSO_CONFIG`), and defaults to the text of the `wpsimplesaml_log_in_text` filter, **SSO Login**.
 
-A visit to `/sso/login/` with no IdP named goes to the chooser: `wp-login.php?action=vip-sso-choose`. It shows **Choose how to sign in**, the line "Select the account provider you use for this site." and one link for each IdP. This works on a site that forces SSO too. The chooser page redirects to the normal login URL when fewer than 2 IdPs are offered, or when the person is already signed in.
+A visit to `/sso/login/` with no IdP named goes to the chooser: `wp-login.php?action=vip-sso-choose`. It shows **Choose how to sign in**, the line "Select the account provider you use for this site." and one link for each IdP. This works on a site that forces SSO too, also when the login link is hidden: on a forced site the hidden link only hides the button on the password form, and the chooser still shows. The chooser page redirects to the normal login URL when fewer than 2 IdPs are offered, when the person is already signed in, or, on a site that does not force SSO, when the login link is hidden.
 
 ### The `vip_sso_idp` start argument
 
@@ -158,7 +162,7 @@ Code can pick the IdP so that the chooser is skipped, for example from a hint in
 
 ### Which IdPs a site offers
 
-The [`vip_sso_offered_idps`](hooks.md#vip_sso_offered_idps) filter can remove IdPs from the offered list. It cannot add one. On a multisite in network mode, the `sites` field of each IdP does the same without code. Offering an IdP on a site is not a security boundary between sites: roles are. Keep the role map of an IdP narrow when it is offered on more than one site.
+The [`vip_sso_offered_idps`](hooks.md#vip_sso_offered_idps) filter can remove IdPs from the offered list. It cannot add one. On a multisite in network mode, the `sites` field of each IdP does the same without code. Offering an IdP on a site is not a security boundary between sites: roles are. In network mode the `sites` field limits only where the sign-in buttons show and where a sign-in can start. It does not limit which sites accept the IdP's users: a response from the IdP can add its person to any site of the network, with that site's default role. Keep the role map of an IdP narrow when it is offered on more than one site.
 
 ## Accounts and binding
 
@@ -167,7 +171,8 @@ An account is bound to the identity that signed in and to the IdP that verified 
 - A binding made before the second IdP existed has no recorded IdP. It counts as the primary's.
 - An account bound to one IdP cannot be taken over by another IdP, even with the same email address. The sign-in is refused as `identity_refused`.
 - To move an account to another IdP, run `wp vip-sso bind <user> --replace --next-sign-in --idp=<key>`. Only a sign-in verified by that IdP can use the approval, and the person's email domain must be one of that IdP's domains. Read [`bind`](wp-cli.md#wp-vip-sso-bind).
-- A new account that an additional IdP creates is bound to that IdP at once.
+- A new account that an additional IdP creates is bound to that IdP at once, except an account created from a transient NameID, which cannot be bound (the same rule as for the primary).
+- Binding stays per IdP for as long as any account is bound to an IdP that is no longer loaded. If you remove or turn off the last additional IdP, the primary still cannot sign in to the accounts that IdP bound: the sign-in is refused as `identity_mismatch` with `mismatch` set to `idp`, until you rebind them.
 
 ## Use per-site mode
 
@@ -181,14 +186,24 @@ In network mode, one list serves the network, and the `sites` field decides wher
 
 ## Remove an IdP
 
-Select **Remove** next to the IdP and confirm. The screen says: "Its responses are refused from then on, and sessions that began there are refused on sites that force SSO. Accounts bound to it stay bound to it until you rebind them."
+Select **Remove** next to the IdP and confirm. The screen says: "Its responses are refused from then on, and sessions that began there are refused on sites that force SSO. Accounts bound to it stay bound to it, and no other identity provider, the primary included, can sign in to them, until you rebind them."
 
 What happens after you remove an IdP, or turn it off with **Enabled**:
 
 - A response with its `Issuer` is refused as `idp_unknown`.
 - A person who signed in through it keeps the session on a site that does not force SSO.
 - On a site that forces SSO, the session is refused from the next request on, and the audit log records `session_refused` with the reason `idp_not_loaded`, at most once an hour for each session and site. The kill switch turns this off together with the rest of SSO.
-- Their accounts stay bound to the removed IdP. Run `wp vip-sso bind <user> --replace --next-sign-in --idp=<key>` for each person to move them. `wp vip-sso preflight` warns when administrator-level accounts are bound to an IdP that is no longer loaded.
+- Their accounts stay bound to the removed IdP, and that holds when it was the last additional IdP: no other IdP, the primary included, can sign in to them. `wp vip-sso bindings` shows them as `removed:<key>`. Run `wp vip-sso bind <user> --replace --next-sign-in --idp=<key>` for each person to move them. `wp vip-sso preflight` warns, and names the IdP key, when administrator-level accounts are bound to an IdP that is no longer loaded, also after the list is empty.
+- On a site that forces SSO, a session is refused when the entry under its key is no longer the IdP that started it. That covers an entry edited in place to a new entity ID, or to certificates that include none the session saw, and a key that was removed and used again for another IdP. A certificate change that keeps the old certificate next to the new one (a rotation) does not end sessions.
+
+### If a partner IdP is compromised
+
+1. List its accounts before you change anything: `wp vip-sso bindings --idp=<key> --format=ids`. Once the entry is removed the command no longer accepts its key.
+2. Stop trusting it. Turn **Enabled** off or remove the entry, or edit it to the IdP's new entity ID or to a new certificate (and delete the old one). The IdP's responses are refused from then on.
+3. End the sessions it started. On a site that forces SSO this happens at the next request. A site that does not force SSO keeps them, so run `wp user session destroy <user> --all` for each ID from step 1.
+4. Look at what it did. Search the audit log for `login` lines with `idp=<key>`, and check the roles and the memberships of those accounts.
+5. The accounts stay bound to that IdP, so the primary cannot sign in to them. When the IdP is trusted again, or its people have another way in, rebind each account with `wp vip-sso bind <user> --replace --next-sign-in --idp=<key>`.
+6. Set `VIP_SAML_REJECT_UNSOLICITED` to on if it is not, so that a compromised IdP cannot finish a sign-in that you did not start.
 
 ## Sign out
 
@@ -243,7 +258,7 @@ The screen refuses a save that would make the loader skip both of two conflictin
 | `sign_in_response_refused`, reason `idp_unknown` | The response came from an `Issuer` that no loaded IdP owns. Check the entity ID with the IdP administrator. |
 | `identity_refused`, reason `idp_domain` | The person's email domain is not one of the IdP's domains. Add the domain to the IdP, or use the person's own IdP. |
 | `identity_refused`, reason `identity_mismatch` with `mismatch` set to `idp` | The account is bound to another IdP. Move it with `bind --replace --next-sign-in --idp=<key>`. |
-| `session_refused`, reason `idp_not_loaded` | The IdP that started the session was removed or turned off, on a site that forces SSO. The person signs in again through an IdP that is loaded. |
+| `session_refused`, reason `idp_not_loaded` | The IdP that started the session was removed, turned off or replaced (another entity ID or certificate under the same key), on a site that forces SSO. The person signs in again through an IdP that is loaded. |
 
 Read [Troubleshoot SSO sign-in](troubleshoot-sign-in.md) for the messages people see.
 

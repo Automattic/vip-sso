@@ -372,6 +372,7 @@ function hold_session( $session, $user_id ) {
 			'format'        => (string) ( $session['vip_saml_name_id_format'] ?? '' ),
 			'session_index' => (string) ( $session['vip_saml_session_index'] ?? '' ),
 			'idp'           => (string) ( $session['vip_saml_idp'] ?? '' ),
+			'idp_id'        => $session['vip_saml_idp_id'] ?? '',
 		),
 	);
 
@@ -1022,6 +1023,10 @@ function complete( $user, array $record, $provider = null, array $extra = array(
 		// The IdP that signed the user in (more than one loaded), so the completed session is judged and logged out as the held one would have been.
 		if ( '' !== (string) ( $saml['idp'] ?? '' ) ) {
 			$session['vip_saml_idp'] = (string) $saml['idp'];
+
+			if ( is_array( $saml['idp_id'] ?? null ) ) {
+				$session['vip_saml_idp_id'] = $saml['idp_id'];
+			}
 		}
 
 		// Two Factor's own markers, only for a session that passed a provider: the

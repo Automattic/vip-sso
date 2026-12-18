@@ -221,7 +221,7 @@ The form has these fields. A field marked required shows **(required)**.
 | | **Attribute map (optional JSON)** | For example `{"user_email":"mail"}`. Attribute names only. |
 | **Roles** | **Group attribute (optional)** | The attribute that carries the groups. |
 | | **Role map (optional JSON)** | For example `{"Editors":"editor"}`. Empty means the default role only. |
-| **Sites** | **Offered on sites (optional)** | Network mode only. Site IDs separated by commas. Empty means every site. |
+| **Sites** | **Offered on sites (optional)** | Network mode only. Site IDs separated by commas. Empty means every site. It limits only where the sign-in buttons show and where a sign-in can start, not which sites accept the identity provider's users. |
 
 Select **Add identity provider** (or **Save identity provider** when editing). A saved change shows **Identity provider saved.** A refused save shows the reason next to the field and keeps what you typed, except any private key text, for 5 minutes for the same user. A save is refused when it would make two entries conflict, because the site would then skip both: the same key, the same entity ID, or an email domain that is already claimed.
 

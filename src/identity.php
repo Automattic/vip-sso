@@ -788,6 +788,7 @@ function reset_request_state() {
 	last_write_failure( '' );
 	lost_binding_lock( 0, false );
 	lock_residue( 0, false );
+	unloaded_bound_idps( true );
 }
 
 /**
@@ -1065,16 +1066,279 @@ function per_site_mode() {
 
 /**
  * Whether an account's binding is scoped to the IdP it was made under: per-site
- * SSO configs (per_site_mode()), or more than one IdP loaded in this scope
- * (Idps\all(): the primary and at least one additional IdP). With one IdP
- * there is nothing to tell apart. For the binding, claim, approval, logout and
+ * SSO configs (per_site_mode()), more than one IdP loaded in this scope
+ * (Idps\all(): the primary and at least one additional IdP), or an account
+ * still bound to an additional IdP that is not loaded now, whether it was
+ * removed, turned off or refused by the loader (unloaded_bound_idps(), red team
+ * 0.18.0 PR-01). With one IdP and nothing bound elsewhere there is nothing to
+ * tell apart. For the binding, claim, approval, logout and
  * lookup callers; a caller whose reason is "a site administrator controls the
  * configuration" uses per_site_mode().
  *
  * @return bool
  */
 function idp_scoped() {
-	return per_site_mode() || count( \WPVIP\SSO\Idps\all() ) > 1;
+	return per_site_mode() || count( \WPVIP\SSO\Idps\all() ) > 1 || array() !== unloaded_bound_idps();
+}
+
+/** Seconds a "some account is still bound under this IdP" answer is trusted before one indexed lookup repeats it. */
+const BOUND_IDPS_RECHECK = 3600;
+
+/**
+ * The entityIds an account was bound under through an additional IdP, each
+ * with that IdP's key (for `removed:<key>` in the CLI) and the Unix time the
+ * registry last found an account bound under it (0 when an unbind asked for a
+ * new look). Recorded before the binding row is written
+ * (note_additional_idp()), so the flag is never behind the rows.
+ *
+ * @return array<string,array{key: string, at: int}>
+ */
+function bound_idp_registry() {
+	$stored   = apply_filters( 'wpsimplesaml_network_activated', false )
+		? get_site_option( \WPVIP\SSO\Idps\BOUND_OPTION, array() )
+		: get_option( \WPVIP\SSO\Idps\BOUND_OPTION, array() );
+	$registry = array();
+
+	foreach ( is_array( $stored ) ? $stored : array() as $entity => $row ) {
+		if ( '' !== (string) $entity && is_array( $row ) && is_int( $row['at'] ?? null ) && is_string( $row['key'] ?? null ) ) {
+			$registry[ (string) $entity ] = array(
+				'key' => $row['key'],
+				'at'  => $row['at'],
+			);
+		}
+	}
+
+	return $registry;
+}
+
+/**
+ * Store the registry (an autoloaded option, so reading it costs no query).
+ *
+ * @param array<string,array{key: string, at: int}> $registry As bound_idp_registry().
+ * @return void
+ */
+function store_bound_idp_registry( array $registry ) {
+	if ( apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		update_site_option( \WPVIP\SSO\Idps\BOUND_OPTION, $registry );
+		return;
+	}
+
+	update_option( \WPVIP\SSO\Idps\BOUND_OPTION, $registry, true );
+}
+
+/**
+ * Remember that an account is being bound under $idp when it is an additional
+ * IdP, so binding scoping stays on after that IdP is removed, disabled or
+ * rejected by the loader (red team 0.18.0 PR-01). Called before the IdP row is
+ * written. One option write the first time an additional IdP binds an
+ * account, none after.
+ *
+ * @param string $idp entityId the binding is made under.
+ * @return void
+ */
+function note_additional_idp( $idp ) {
+	$idp = is_string( $idp ) ? $idp : '';
+
+	if ( '' === $idp || per_site_mode() ) {
+		return;
+	}
+
+	$key = idp_key_for( $idp );
+
+	if ( '' === $key || \WPVIP\SSO\Idps\PRIMARY === $key ) {
+		return;
+	}
+
+	$registry = bound_idp_registry();
+
+	if ( ! empty( $registry[ $idp ]['at'] ) && $key === $registry[ $idp ]['key'] ) {
+		return;
+	}
+
+	$registry[ $idp ] = array(
+		'key' => $key,
+		'at'  => time(),
+	);
+
+	store_bound_idp_registry( $registry );
+	unloaded_bound_idps( true );
+}
+
+/**
+ * Ask for a new look at which remembered IdPs still hold an account: called
+ * when a binding is removed. The next request that needs the answer makes one
+ * indexed lookup per remembered IdP, then trusts it for an hour.
+ *
+ * @return void
+ */
+function recheck_bound_idps() {
+	$registry = bound_idp_registry();
+	$fresh    = array_filter( $registry, static fn( $row ) => 0 !== $row['at'] );
+
+	if ( array() === $fresh ) {
+		return;
+	}
+
+	foreach ( $registry as $entity => $row ) {
+		$registry[ $entity ]['at'] = 0;
+	}
+
+	store_bound_idp_registry( $registry );
+	unloaded_bound_idps( true );
+}
+
+/**
+ * Every entityId the loaded IdPs answer to: each additional IdP's, the
+ * primary's constant and every entity its metadata names.
+ *
+ * @return string[]
+ */
+function loaded_entity_ids() {
+	$ids = array();
+
+	foreach ( \WPVIP\SSO\Idps\all() as $entry ) {
+		$ids[] = (string) $entry['entity_id'];
+
+		foreach ( (array) ( $entry['entity_ids'] ?? array() ) as $entity ) {
+			$ids[] = (string) $entity;
+		}
+	}
+
+	return array_values( array_filter( array_unique( $ids ), 'strlen' ) );
+}
+
+/**
+ * The entityIds some account is still bound under that no loaded IdP has: an
+ * additional IdP that was removed, disabled or rejected by the loader.
+ * Binding scoping stays on while there is one (idp_scoped()), so the primary
+ * cannot take such an account. Cheap: the remembered list is an autoloaded
+ * option, empty on every site that never bound an account through an
+ * additional IdP; otherwise a lookup on the `meta_key` index, at most once an
+ * hour per remembered IdP and once after an unbind, and an IdP nobody is bound
+ * under any more is forgotten. Memoized per request.
+ *
+ * @param bool $reset Forget the memo (tests, and a registry change).
+ * @return array<string,string> entityId => the key it was loaded under.
+ */
+function unloaded_bound_idps( $reset = false ) {
+	static $memo = array();
+	static $busy = false;
+
+	if ( $reset ) {
+		$memo = array();
+		return array();
+	}
+
+	$registry = bound_idp_registry();
+
+	if ( array() === $registry ) {
+		return array();
+	}
+
+	$loaded = loaded_entity_ids();
+	$stamp  = md5( implode( "\n", $loaded ) . "\0" . implode( "\n", array_keys( $registry ) ) . "\0" . get_current_blog_id() );
+
+	if ( isset( $memo[ $stamp ] ) ) {
+		return $memo[ $stamp ];
+	}
+
+	// A re-entrant read (the lookup runs user filters) fails closed: every remembered IdP that is not loaded counts.
+	if ( $busy ) {
+		$closed = array();
+
+		foreach ( array_diff( array_keys( $registry ), $loaded ) as $entity ) {
+			$closed[ (string) $entity ] = $registry[ $entity ]['key'];
+		}
+
+		return $closed;
+	}
+
+	$busy    = true;
+	$out     = array();
+	$changed = false;
+	$now     = time();
+
+	try {
+		foreach ( $registry as $entity => $row ) {
+			$entity = (string) $entity;
+
+			if ( in_array( $entity, $loaded, true ) ) {
+				continue;
+			}
+
+			if ( $row['at'] > $now - BOUND_IDPS_RECHECK ) {
+				$out[ $entity ] = $row['key'];
+				continue;
+			}
+
+			$holder = get_users(
+				array(
+					'meta_key'   => NAME_ID_IDP_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row wanted.
+					'meta_value' => $entity, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- the meta_key index narrows it first.
+					'number'     => 1,
+					'fields'     => 'ID',
+					'blog_id'    => 0, // user meta is global.
+				)
+			);
+
+			$changed = true;
+
+			if ( is_array( $holder ) && array() !== $holder ) {
+				$registry[ $entity ]['at'] = $now;
+				$out[ $entity ]            = $row['key'];
+			} else {
+				unset( $registry[ $entity ] );
+			}
+		}
+	} finally {
+		$busy = false;
+	}
+
+	if ( $changed ) {
+		store_bound_idp_registry( $registry );
+	}
+
+	$memo[ $stamp ] = $out;
+
+	return $out;
+}
+
+/**
+ * The key of the loaded IdP an entityId names, '' when no loaded IdP has it:
+ * unlike idp_key_for(), a metadata-configured primary does not claim every
+ * entityId it cannot name, so a removed IdP's accounts are never shown as the
+ * primary's (`wp vip-sso bindings`, red team 0.18.0 V-08).
+ *
+ * @param string $entity entityId.
+ * @return string
+ */
+function loaded_idp_key( $entity ) {
+	$entity = is_string( $entity ) ? $entity : '';
+
+	if ( '' === $entity ) {
+		return '';
+	}
+
+	foreach ( \WPVIP\SSO\Idps\all() as $key => $entry ) {
+		if ( \WPVIP\SSO\Idps\PRIMARY !== $key && hash_equals( (string) $entry['entity_id'], $entity ) ) {
+			return (string) $key;
+		}
+	}
+
+	return in_array( $entity, loaded_entity_ids(), true ) ? \WPVIP\SSO\Idps\PRIMARY : '';
+}
+
+/**
+ * The key an additional IdP had when an account was bound under it, for an
+ * entityId no loaded IdP has. '' when none is remembered.
+ *
+ * @param string $entity entityId.
+ * @return string
+ */
+function removed_idp_key( $entity ) {
+	$registry = bound_idp_registry();
+
+	return is_string( $entity ) && isset( $registry[ $entity ] ) ? $registry[ $entity ]['key'] : '';
 }
 
 /**
@@ -1240,6 +1504,7 @@ function record_idp( $user_id, $idp ) {
 		return false;
 	}
 
+	note_additional_idp( $idp );
 	add_binding_row( $user_id, NAME_ID_IDP_META_KEY, $idp, true );
 
 	return bound_idp( $user_id ) === $idp;
@@ -2028,6 +2293,10 @@ function follow_sign_in( $user_id, $hash, $idp = '' ) {
 			}
 
 			// The IdP follows the sign-in too, so a per-site logout lookup stays scoped.
+			if ( '' !== $idp && bound_idp( $user_id ) !== $idp ) {
+				note_additional_idp( $idp );
+			}
+
 			if ( '' !== $idp && bound_idp( $user_id ) !== $idp && ! set_row( $user_id, NAME_ID_IDP_META_KEY, $idp ) ) {
 				return false;
 			}
@@ -3623,6 +3892,10 @@ function clear_binding( $user_id, $release_claims = false ) {
 			return (bool) ( $rows || $approval || $released );
 		}
 	);
+
+	if ( $removed ) {
+		recheck_bound_idps();
+	}
 
 	// A holder that outlived its lock stopped part-way, or cannot know what its last statements met: the caller is
 	// told the account is busy and runs the removal again. If its one late delete took the binding row of a request

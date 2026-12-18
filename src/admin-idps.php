@@ -801,7 +801,7 @@ function render_list( array $stored, $code ) {
 function render_remove( array $entry ) {
 	echo '<form method="post" id="vip-sso-idp-remove" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 	echo '<h2>' . esc_html( sprintf( /* translators: %s: label of the identity provider. */ __( 'Remove %s?', 'vip-sso' ), $entry['label'] ) ) . '</h2>';
-	echo '<p>' . esc_html__( 'Its responses are refused from then on, and sessions that began there are refused on sites that force SSO. Accounts bound to it stay bound to it until you rebind them.', 'vip-sso' ) . '</p>';
+	echo '<p>' . esc_html__( 'Its responses are refused from then on, and sessions that began there are refused on sites that force SSO. Accounts bound to it stay bound to it, and no other identity provider, the primary included, can sign in to them, until you rebind them.', 'vip-sso' ) . '</p>';
 	echo '<input type="hidden" name="action" value="' . esc_attr( REMOVE_ACTION ) . '" /><input type="hidden" name="' . esc_attr( PREFIX . 'key' ) . '" value="' . esc_attr( $entry['key'] ) . '" />';
 	wp_nonce_field( REMOVE_ACTION );
 	echo '<p><button type="submit" class="button button-primary">' . esc_html__( 'Confirm removal', 'vip-sso' ) . '</button> <a class="button" href="' . esc_url( page_url() ) . '">' . esc_html__( 'Cancel', 'vip-sso' ) . '</a></p></form>';
@@ -847,7 +847,7 @@ function render_form( array $stash, $entry, $count ) {
 	);
 
 	if ( in_network() ) {
-		$groups[ __( 'Sites', 'vip-sso' ) ] = array( array( 'sites', __( 'Offered on sites (optional)', 'vip-sso' ), 'text', __( 'Site IDs, separated by commas. Empty means every site.', 'vip-sso' ), false ) );
+		$groups[ __( 'Sites', 'vip-sso' ) ] = array( array( 'sites', __( 'Offered on sites (optional)', 'vip-sso' ), 'text', __( 'Site IDs, separated by commas. Empty means every site. In network mode this limits only where the sign-in buttons show and where a sign-in can start. It does not limit which sites accept this identity provider\'s users.', 'vip-sso' ), false ) );
 	}
 
 	echo '<form method="post" id="vip-sso-idp-form" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';

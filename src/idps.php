@@ -40,6 +40,7 @@ namespace WPVIP\SSO\Idps;
 use function WPVIP\SSO\Config\log_once;
 
 const OPTION         = 'vip_sso_idps';
+const BOUND_OPTION   = 'vip_sso_idp_bound'; // Remembers the entity IDs an account was bound under through an additional IdP (Identity\note_additional_idp()).
 const PRIMARY        = 'primary';
 const QUERY_ARG      = 'vip_sso_idp';
 const KEY_PATTERN    = '/\A[a-z0-9][a-z0-9-]{0,31}\z/';
@@ -272,9 +273,11 @@ function build( array $raw_list, $source ) {
  */
 function delete_everywhere( bool $network = false ): void {
 	delete_option( OPTION );
+	delete_option( BOUND_OPTION );
 
 	if ( $network ) {
 		delete_site_option( OPTION );
+		delete_site_option( BOUND_OPTION );
 	}
 
 	reset_request_state();

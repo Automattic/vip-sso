@@ -52,8 +52,11 @@ use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\operator_named_certs;
+use function WPVIP\SSO\Identity\loaded_entity_ids;
 use function WPVIP\SSO\Identity\per_site_mode;
+use function WPVIP\SSO\Identity\unloaded_bound_idps;
 use function WPVIP\SSO\Idps\all as idps_all;
+use function WPVIP\SSO\Idps\primary as idps_primary;
 use function WPVIP\SSO\Idps\rejected as idps_rejected;
 use function WPVIP\SSO\Idps\source as idps_source;
 use function WPVIP\SSO\Idps\stored as idps_stored;
@@ -3911,7 +3914,7 @@ function check_idps() {
 	}
 
 	$loaded   = loaded_additional_idps();
-	$disabled = array_keys( array_filter( $stored, static fn( $entry ) => empty( $entry['enabled'] ) ) );
+	$disabled = array_values( array_column( array_filter( $stored, static fn( $entry ) => empty( $entry['enabled'] ) ), 'key' ) );
 	$fails    = array();
 	$warns    = array();
 
@@ -3927,7 +3930,7 @@ function check_idps() {
 	// in its metadata) takes the primary's responses by Issuer and fails them on
 	// signature. The registry refuses it at load when enabled; a disabled one
 	// would collide the moment it is enabled, so it is named here too.
-	$primary_ids = (array) ( \WPVIP\SSO\Idps\primary()['entity_ids'] ?? array() );
+	$primary_ids = (array) ( idps_primary()['entity_ids'] ?? array() );
 
 	foreach ( $stored as $entry ) {
 		if ( in_array( $entry['entity_id'], $primary_ids, true ) ) {
@@ -4463,16 +4466,23 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 	// entry) cannot sign in until an operator rebinds them (plan 0.17.0 6.1,
 	// control 8). In memory, from the census rows already read. Nothing is
 	// added to a report without one, so a single-IdP report is unchanged.
-	if ( array() !== idps_stored() || array() !== idps_rejected() ) {
-		$served   = array_filter( array_merge( array( (string) ( $config['idp']['entityId'] ?? '' ) ), array_column( idps_all(), 'entity_id' ) ), 'strlen' );
+	if ( array() !== idps_stored() || array() !== idps_rejected() || array() !== unloaded_bound_idps() ) {
+		$served   = array_filter( array_merge( array( (string) ( $config['idp']['entityId'] ?? '' ) ), loaded_entity_ids() ), 'strlen' );
 		$unserved = array_keys( array_filter( $overview, static fn( $row ) => in_array( $row['status'], array( 'bound', 'legacy' ), true ) && '' !== (string) $row['idp'] && ! in_array( $row['idp'], $served, true ) ) );
+		// The keys those accounts were bound under (red team 0.18.0 PR-01), so the warning still names the IdP after its entry is gone.
+		$removed = array_values( array_unique( array_filter( array_map( 'strval', array_values( unloaded_bound_idps() ) ), 'strlen' ) ) );
 
 		$detail['idp_unloaded_count'] = count( $unserved );
 
+		if ( $removed ) {
+			$detail['idp_unloaded_keys'] = array_slice( $removed, 0, LIST_CAP );
+		}
+
 		if ( $unserved ) {
 			$warns[] = sprintf(
-				'%d administrator-level account(s) are bound to an identity provider this site no longer loads, so they cannot sign in with SSO until an operator moves them to one that is loaded: wp vip-sso bind <user> --replace --next-sign-in --idp=<key> (without --idp the bind targets the primary). Loaded keys: %s. IDs: %s%s.',
+				'%d administrator-level account(s) are bound to an identity provider this site no longer loads%s, so they cannot sign in with SSO until an operator moves them to one that is loaded: wp vip-sso bind <user> --replace --next-sign-in --idp=<key> (without --idp the bind targets the primary). The primary identity provider cannot sign in to them. Loaded keys: %s. IDs: %s%s.',
 				count( $unserved ),
+				$removed ? ' (key ' . implode( ', ', array_slice( $removed, 0, 10 ) ) . ')' : '',
 				implode( ', ', array_map( 'strval', array_keys( idps_all() ) ) ),
 				implode( ', ', array_slice( $unserved, 0, 10 ) ),
 				count( $unserved ) > 10 ? sprintf( ' and %d more', count( $unserved ) - 10 ) : ''

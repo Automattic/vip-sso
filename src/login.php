@@ -249,10 +249,29 @@ function chooser_markup( array $offered ): string {
 }
 
 /**
+ * Whether the chooser page sends the request back to the ordinary login URL
+ * instead of rendering: fewer than 2 IdPs offered, a signed-in user (unless
+ * core's `reauth` flag asks for a new sign-in), or a hidden login link. A
+ * hidden link means no chooser either, the same switch the form answers to,
+ * except on a site that forces SSO: there the hidden link is about the
+ * password form's button, and wp-login.php sends every start to the chooser,
+ * so sending it back would loop (red team 0.18.0 PR-02).
+ *
+ * @param array<string,string> $offered Key to raw label, from offered_idps().
+ * @return bool
+ */
+function chooser_bounces( array $offered ): bool {
+	$hidden = ! should_render() && ! apply_filters( 'wpsimplesaml_force', false );
+
+	return $hidden || count( $offered ) < 2 || ( is_user_logged_in() && empty( $_REQUEST['reauth'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core's own wp-login.php flag, presence check.
+}
+
+/**
  * `login_form_vip-sso-choose`: the chooser page, core's own login screen with
  * a list of the offered IdPs instead of the password form. One `h1` (core's),
  * an `h2`, a list of links named "Sign in with <label>". Fewer than two IdPs
- * offered, a signed-in user, or a hidden login link (`wpsimplesaml_log_in_link`)
+ * offered, a signed-in user, or a hidden login link (`wpsimplesaml_log_in_link`,
+ * except on a site that forces SSO, where wp-login.php sends every start here)
  * go back to the ordinary login URL, where the existing flow decides. The kill
  * switch ends the request with the plugin's usual 503.
  *
@@ -267,8 +286,7 @@ function render_chooser(): void {
 
 	$offered = offered_idps();
 
-	// A hidden login link means no chooser either: the same switch the form answers to.
-	if ( ! should_render() || count( $offered ) < 2 || ( is_user_logged_in() && empty( $_REQUEST['reauth'] ) ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core's own wp-login.php flag, presence check.
+	if ( chooser_bounces( $offered ) ) {
 		wp_safe_redirect( wp_login_url( \HumanMade\SimpleSaml\get_redirection_url() ) );
 		exit;
 	}
