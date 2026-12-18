@@ -1662,10 +1662,18 @@ if ( ! function_exists( 'update_option' ) ) {
 		// A row add_option() wrote is updated in place, as in the database.
 		$blog = $GLOBALS['__wp_current_blog'];
 		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
+			$old = $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['value'];
 			$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ?? $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['autoload'] ];
+			if ( $old !== $value ) {
+				do_action( "update_option_{$name}", $old, $value, $name ); // Core's post-write action (PA-vip-sso-220).
+			}
 			return true;
 		}
+		$old                              = $GLOBALS['__wp_options'][ $name ] ?? false;
 		$GLOBALS['__wp_options'][ $name ] = $value;
+		if ( $old !== $value ) {
+			do_action( "update_option_{$name}", $old, $value, $name );
+		}
 		return true;
 	}
 }

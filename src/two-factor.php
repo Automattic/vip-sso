@@ -23,16 +23,22 @@
  *    deliberately exempt is refused wherever the per-site gate runs
  *    (Security\should_refuse_session()).
  *
- * 4. Enrollment provenance (RT-P-02): Two Factor's enabled providers are
- *    network-wide user meta, so a factor enrolled in a session that never
- *    passed a code (a setup or incomplete SAML session on a site that requires
- *    the factor, or any session on a site that does not) is stamped
- *    (note_enrollment()). A site in `refuse` mode does not count a stamped
- *    provider (challenge_providers()); a passed challenge clears the stamp.
+ * 4. Per-site factor trust (RT-P-02, PA-vip-sso-220). Two Factor's enabled
+ *    providers are network-wide user meta, so on a network in per-site mode a
+ *    factor enabled on a sibling site is held on every site. There, and only
+ *    there, a site in `refuse` mode counts a provider only if this site is in
+ *    the provider's trust list, or the provider was enabled before this site
+ *    turned the requirement on (challenge_providers()). Enabling a provider
+ *    resets its list (note_enrollment()); a user confirms an existing one for
+ *    this site with one code in a pass setup session (TwoFactorSetup). On a
+ *    single site and in network mode nothing is tracked and every accepted
+ *    factor counts.
  *
- * Off by default; then nothing here changes a request. Users without an
- * accepted factor are handled per 3.5 of the plan: `none`, `setup` (built in
- * TwoFactorSetup) or `refuse`.
+ * Off by default; then no request changes, except that a network in per-site
+ * mode still records enabled providers and the time a site turns the
+ * requirement on, so the rule above has its facts when a site turns it on.
+ * Users without an accepted factor are handled per 3.5 of the plan: `none`,
+ * `setup` (built in TwoFactorSetup) or `refuse`.
  *
  * @package WPVIP\SSO
  */
@@ -74,12 +80,15 @@ const MAX_ATTEMPTS = 5;
 const ENABLED_PROVIDERS_META = '_two_factor_enabled_providers';
 
 /**
- * Enrollment provenance (RT-P-02): network-wide user meta, one row per
- * provider key, holding a provider that was enabled in a session that did not
- * pass a code. Removed when the provider is removed or a passed challenge
- * uses it.
+ * Per-site factor trust (per-site mode only): network-wide user meta, one row
+ * per provider: array( provider, sites, since ). `sites` are the site IDs that
+ * trust the provider, `since` is when it was last enabled. A provider with no
+ * row was enabled before this was tracked.
  */
-const UNVERIFIED_META = '_vip_sso_2fa_unverified';
+const TRUST_META = '_vip_sso_2fa_trust';
+
+/** Per-site option: when this site first required two-factor (the roll-out cut-off). */
+const REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
 
 /** Session keys this feature owns. */
 const SESSION_COMPLETE  = 'vip_saml_2fa';
@@ -98,6 +107,8 @@ function bootstrap() {
 	add_action( 'login_form_' . CHALLENGE_ACTION, __NAMESPACE__ . '\\handle_challenge' );
 	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
 	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
+	add_action( 'add_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_added', 10, 2 );
+	add_action( 'update_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_updated', 10, 2 );
 }
 
 // --- Settings ----------------------------------------------------------------
@@ -224,11 +235,12 @@ function accepted_providers( $user ) {
 
 /**
  * The provider keys the challenge offers and the outcome counts on this site:
- * accepted_providers(), and in `refuse` mode without the providers that were
- * enrolled without a code (RT-P-02), so a factor an IdP-account holder added
- * from a sibling site's ordinary session is not a factor here. Mode `enroll`
- * keeps trust on first use: stamped providers count, and a passed challenge
- * clears the stamp (complete()).
+ * accepted_providers(), and where trust is tracked (a site in `refuse` mode on
+ * a network in per-site mode) only those this site counts: this site is in the
+ * provider's trust list, or the provider was enabled before this site turned
+ * the requirement on (the roll-out grandfather). Elsewhere every accepted
+ * provider counts. A factor an IdP-account holder added from a sibling site
+ * is therefore not a factor here (RT-P-02).
  *
  * @param \WP_User $user The user.
  * @return string[]
@@ -236,27 +248,32 @@ function accepted_providers( $user ) {
 function challenge_providers( $user ) {
 	$accepted = accepted_providers( $user );
 
-	if ( ! $accepted || 'refuse' !== unenrolled_mode() ) {
+	if ( ! $accepted || ! tracking_trust() ) {
 		return $accepted;
 	}
 
-	return array_values( array_diff( $accepted, enrolled_without_code( (int) $user->ID ) ) );
+	$trust = trust_by_provider( (int) $user->ID );
+	$since = required_since();
+
+	return array_values(
+		array_filter(
+			$accepted,
+			static function ( $key ) use ( $trust, $since ) {
+				return provider_counts_here( $key, $trust, $since );
+			}
+		)
+	);
 }
 
 /**
- * The providers of this user that were enabled in a session that did not pass
- * a code (the stamp, RT-P-02). Network-wide, whatever site asks. Preflight and
- * the CLI call this to see which factors a `refuse` site does not count.
+ * The accepted providers of this user that this site does not count: the ones
+ * a user can confirm here with one code. Empty wherever trust is not tracked.
  *
- * @param int $user_id User ID.
- * @return string[] Provider keys.
+ * @param \WP_User $user The user.
+ * @return string[]
  */
-function enrolled_without_code( $user_id ) {
-	if ( (int) $user_id < 1 ) {
-		return array();
-	}
-
-	return providers_in( get_user_meta( (int) $user_id, UNVERIFIED_META, false ) );
+function untrusted_providers( $user ) {
+	return array_values( array_diff( accepted_providers( $user ), challenge_providers( $user ) ) );
 }
 
 /**
@@ -980,21 +997,14 @@ function complete( $user, array $record, $provider = null, array $extra = array(
 	end_challenge( $user_id );
 	clear_challenge_cookie();
 
-	if ( '' !== $key && required() && 'refuse' === unenrolled_mode() ) {
-		// A passed challenge with this provider on a site that requires 2FA in
-		// refuse mode proves the code works here (RT-P-02). A pass on an enroll
-		// site or a site that does not require it leaves the stamp (verify r2, R2-02).
-		delete_user_meta( $user_id, UNVERIFIED_META, $key );
-	}
-
 	if ( defined( 'Two_Factor_Core::USER_RATE_LIMIT_KEY' ) && defined( 'Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY' ) && '' !== $key ) {
 		delete_user_meta( $user_id, \Two_Factor_Core::USER_RATE_LIMIT_KEY );
 		delete_user_meta( $user_id, \Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY );
 	}
 
 	// A setup session knows how it was allowed: an administrator's pass (refuse
-	// mode) or the site's `enroll` mode. Enrollment in a pass session is the
-	// administrator's decision and is not stamped (note_enrollment()).
+	// mode) or the site's `enroll` mode. A factor enabled in a pass session is
+	// trusted on this site: the administrator's decision (note_enrollment()).
 	$via = ( '' === $key && isset( $extra[ SESSION_SETUP ] ) ) ? ( 'enroll' === unenrolled_mode() ? 'enroll' : 'pass' ) : '';
 
 	$attach = static function ( $session, $for_user = 0 ) use ( $user_id, $record, $saml, $key, $extra, $now, $via ) {
@@ -1185,7 +1195,7 @@ function render_page( $title, $inner, $status ) {
 	);
 }
 
-// --- Enrollment provenance (RT-P-02) -----------------------------------------
+// --- Per-site factor trust (RT-P-02) -------------------------------------------
 
 /**
  * The provider keys in a stored list: strings only, no empties.
@@ -1208,11 +1218,261 @@ function providers_in( $value ) {
 }
 
 /**
+ * Whether factor trust is tracked at all: a network where each site is its
+ * own service provider (per-site mode). A single site and network mode have
+ * one setting for everyone, so nothing is recorded and every accepted factor
+ * counts.
+ *
+ * @return bool
+ */
+function tracks_enrollment() {
+	return \WPVIP\SSO\Security\is_per_site_mode();
+}
+
+/**
+ * Whether this site holds providers to the trust rule: tracked, requiring the
+ * factor, in `refuse` mode. A site in `enroll` mode keeps trust on first use.
+ *
+ * @return bool
+ */
+function tracking_trust() {
+	return tracks_enrollment() && required() && 'refuse' === unenrolled_mode();
+}
+
+/**
+ * When this site first required two-factor, as a timestamp: 0 when it does
+ * not. The settings screen records the time when it turns the option on
+ * (note_settings_updated()); a constant, VIP_SSO_CONFIG key or environment
+ * variable has no save event, so the first time this site sees the
+ * requirement on is recorded here, once (add_option never overwrites, so the
+ * first writer wins).
+ *
+ * @return int
+ */
+function required_since() {
+	$since = (int) get_option( REQUIRED_SINCE_OPTION, 0 );
+
+	if ( $since > 0 ) {
+		return $since;
+	}
+
+	if ( ! required() ) {
+		return 0;
+	}
+
+	$now = time();
+
+	add_option( REQUIRED_SINCE_OPTION, $now, '', 'no' );
+
+	return max( 1, (int) get_option( REQUIRED_SINCE_OPTION, $now ) );
+}
+
+/**
+ * Action callback for `add_option_{vip_simple_saml_settings}`: a first save of
+ * the site's settings. The old value is none.
+ *
+ * @param string $option Option name.
+ * @param mixed  $value  New value.
+ */
+function note_settings_added( $option = '', $value = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes both.
+	note_requirement_change( array(), $value );
+}
+
+/**
+ * Action callback for `update_option_{vip_simple_saml_settings}`.
+ *
+ * @param mixed $old Stored value before the save.
+ * @param mixed $updated Value saved.
+ */
+function note_settings_updated( $old = null, $updated = null ) {
+	note_requirement_change( $old, $updated );
+}
+
+/**
+ * Record the time a site's screen setting turns two-factor on, and forget it
+ * when the setting turns off (per-site mode only). A constant that still
+ * requires it keeps its time.
+ *
+ * @param mixed $old Settings before.
+ * @param mixed $updated Settings after.
+ */
+function note_requirement_change( $old, $updated ) {
+	if ( ! tracks_enrollment() ) {
+		return;
+	}
+
+	$was    = is_array( $old ) && true === \WPVIP\SSO\parse_flag( $old['require_2fa'] ?? false );
+	$now    = is_array( $updated ) && true === \WPVIP\SSO\parse_flag( $updated['require_2fa'] ?? false );
+	$pinned = true === \WPVIP\SSO\env_flag( 'VIP_SAML_REQUIRE_2FA' );
+
+	if ( $now && ! $was ) {
+		if ( $pinned ) {
+			add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
+		} else {
+			update_option( REQUIRED_SINCE_OPTION, time(), 'no' );
+		}
+	} elseif ( $was && ! $now && ! $pinned ) {
+		delete_option( REQUIRED_SINCE_OPTION );
+	}
+}
+
+/**
+ * The trust rows of one user, valid ones only, as array( provider, sites,
+ * since, raw ) (`raw` is the stored value, for a value-scoped delete or swap).
+ *
+ * @param int $user_id User ID.
+ * @return array[]
+ */
+function trust_entries( $user_id ) {
+	$entries = array();
+
+	if ( (int) $user_id < 1 ) {
+		return $entries;
+	}
+
+	foreach ( (array) get_user_meta( (int) $user_id, TRUST_META, false ) as $raw ) {
+		if ( ! is_array( $raw ) || ! isset( $raw['provider'], $raw['since'] ) || ! is_string( $raw['provider'] ) || '' === $raw['provider'] ) {
+			continue;
+		}
+
+		$entries[] = array(
+			'provider' => $raw['provider'],
+			'sites'    => array_values( array_unique( array_map( 'intval', (array) ( $raw['sites'] ?? array() ) ) ) ),
+			'since'    => (int) $raw['since'],
+			'raw'      => $raw,
+		);
+	}
+
+	return $entries;
+}
+
+/**
+ * One trust entry per provider. Two rows for one provider can only come from
+ * two enables landing together; the later one wins (the later enable time is
+ * the stricter).
+ *
+ * @param int $user_id User ID.
+ * @return array[] Provider key => entry.
+ */
+function trust_by_provider( $user_id ) {
+	$by = array();
+
+	foreach ( trust_entries( $user_id ) as $entry ) {
+		$key = $entry['provider'];
+
+		if ( ! isset( $by[ $key ] ) || $entry['since'] >= $by[ $key ]['since'] ) {
+			$by[ $key ] = $entry;
+		}
+	}
+
+	return $by;
+}
+
+/**
+ * Whether this site counts a provider, given the user's trust entries and
+ * this site's turn-on time: the provider has no entry (it was enabled before
+ * trust was tracked), this site is in its list, or it was enabled before this
+ * site turned the requirement on.
+ *
+ * @param string  $key   Provider key.
+ * @param array[] $trust trust_by_provider().
+ * @param int     $since required_since().
+ * @return bool
+ */
+function provider_counts_here( $key, array $trust, $since ) {
+	if ( ! isset( $trust[ $key ] ) ) {
+		return true;
+	}
+
+	if ( in_array( (int) get_current_blog_id(), $trust[ $key ]['sites'], true ) ) {
+		return true;
+	}
+
+	return (int) $since > 0 && $trust[ $key ]['since'] < (int) $since;
+}
+
+/**
+ * Drop a provider's trust row.
+ *
+ * @param int    $user_id User ID.
+ * @param string $key     Provider key.
+ */
+function trust_forget( $user_id, $key ) {
+	foreach ( trust_entries( $user_id ) as $entry ) {
+		if ( $key === $entry['provider'] ) {
+			delete_user_meta( (int) $user_id, TRUST_META, $entry['raw'] );
+		}
+	}
+}
+
+/**
+ * Start a provider's trust row afresh: these sites, enabled now.
+ *
+ * @param int    $user_id User ID.
+ * @param string $key     Provider key.
+ * @param int[]  $sites   Sites that trust it.
+ */
+function trust_reset( $user_id, $key, array $sites ) {
+	trust_forget( $user_id, $key );
+
+	add_user_meta(
+		(int) $user_id,
+		TRUST_META,
+		array(
+			'provider' => (string) $key,
+			'sites'    => array_values( array_unique( array_map( 'intval', $sites ) ) ),
+			'since'    => time(),
+		)
+	);
+}
+
+/**
+ * Add a site to a provider's trust list. A compare-and-swap on the stored row
+ * (a concurrent change makes the swap fail and the read repeat), so a reset
+ * landing at the same time is never overwritten by a stale list. Called only
+ * by the confirm step (TwoFactorSetup\run_confirm()), which has judged a code.
+ *
+ * @param int    $user_id User ID.
+ * @param string $key     Provider key.
+ * @param int    $site    Site ID.
+ * @return bool True when the site is in the list afterward.
+ */
+function trust_add_site( $user_id, $key, $site ) {
+	for ( $try = 0; $try < 3; $try++ ) {
+		$by = trust_by_provider( $user_id );
+
+		if ( ! isset( $by[ $key ] ) ) {
+			return false;
+		}
+
+		$entry = $by[ $key ];
+
+		if ( in_array( (int) $site, $entry['sites'], true ) ) {
+			return true;
+		}
+
+		$new          = $entry['raw'];
+		$new['sites'] = array_values( array_unique( array_merge( $entry['sites'], array( (int) $site ) ) ) );
+
+		if ( update_user_meta( (int) $user_id, TRUST_META, $new, $entry['raw'] ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
  * Filter callback for `update_user_metadata` and `add_user_metadata`: when the
- * enabled-providers list gains a provider, stamp it as enrolled without a code
- * if the session making the change never passed one (RT-P-02). Always returns
- * `$check` unchanged: this never blocks or alters the write. Providers the
- * change removes lose their stamp.
+ * enabled-providers list changes on a network in per-site mode, reset the
+ * trust of each provider that was added (enabled or re-enabled) and forget
+ * each that was removed. Always returns `$check` unchanged: this never blocks
+ * or alters the write. Nothing is recorded on a single site or in network mode.
+ *
+ * The sites a new provider is trusted on are judged before this request changes
+ * anything (enrollment_trusted_sites()), so removing a provider and adding it
+ * back never launders its trust: a re-add is judged on what the session proves,
+ * not on what the removal just deleted.
  *
  * @param mixed  $check     Filter value; returned as is.
  * @param int    $object_id User ID.
@@ -1221,7 +1481,7 @@ function providers_in( $value ) {
  * @return mixed
  */
 function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null ) {
-	if ( ENABLED_PROVIDERS_META !== $meta_key || (int) $object_id < 1 ) {
+	if ( ENABLED_PROVIDERS_META !== $meta_key || (int) $object_id < 1 || ! tracks_enrollment() ) {
 		return $check;
 	}
 
@@ -1229,85 +1489,75 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	$new     = providers_in( $value );
 	$old     = providers_in( get_user_meta( $user_id, ENABLED_PROVIDERS_META, true ) );
 	$added   = array_diff( $new, $old );
+	$removed = array_diff( $old, $new );
+	$sites   = $added ? enrollment_trusted_sites() : array();
 
-	foreach ( array_diff( $old, $new ) as $gone ) {
-		delete_user_meta( $user_id, UNVERIFIED_META, $gone );
+	foreach ( $removed as $gone ) {
+		trust_forget( $user_id, $gone );
 	}
-
-	if ( ! $added ) {
-		return $check;
-	}
-
-	$decision = enrollment_decision();
 
 	foreach ( $added as $key ) {
-		if ( 'stamp' === $decision ) {
-			if ( ! in_array( $key, enrolled_without_code( $user_id ), true ) ) {
-				add_user_meta( $user_id, UNVERIFIED_META, $key );
-			}
-		} elseif ( 'clear' === $decision ) {
-			delete_user_meta( $user_id, UNVERIFIED_META, $key );
-		}
+		trust_reset( $user_id, $key, $sites );
 	}
 
 	return $check;
 }
 
 /**
- * What a provider newly enabled in this request becomes, from the session or
- * sessions whose cookies authenticated it (the tokens
- * Security\record_authenticating_cookie() collected, as the session gate reads
- * them): `clear` when every one passed a code, `stamp` when one did not and
- * this site does not require the factor, or is a setup session (not one an
- * administrator's pass allowed), a SAML session without a code or a session
- * that cannot be read, and `leave` otherwise (no session at all: WP-CLI, cron,
- * an application password; a password session on a site that requires it; a
- * pass setup session). A session passed a code when
- * TwoFactorSetup\session_passed_a_counted_factor() says so: `vip_saml_2fa`
- * (this challenge), or Two Factor's `two-factor-login` with a provider that
- * is set and not excluded. Two Factor writes `two-factor-login` with an empty
- * provider and no code when 2FA is first enabled (verify 0.17.0 r2, R2-01).
+ * The sites that trust a provider enabled in this request: this site when
+ * every session whose cookie authenticated the request either passed a code
+ * on this site with a provider this site counts, or is a setup session an
+ * administrator's pass allowed on this site (the pass is the administrator's
+ * decision); none otherwise (no session at all, WP-CLI, an application
+ * password, a session without a code, one that cannot be read, a setup
+ * session `enroll` mode allowed).
  *
- * @return string `stamp`, `clear` or `leave`.
+ * A session passed a code when TwoFactorSetup\session_passed_a_counted_factor()
+ * says so. The provider it passed with must be one this site counts, so a code
+ * from an untrusted provider proves nothing (verify 0.17.0 r3, R3-01).
+ *
+ * @return int[] Site IDs.
  */
-function enrollment_decision() {
+function enrollment_trusted_sites() {
+	$site    = (int) get_current_blog_id();
 	$user_id = (int) get_current_user_id();
 	$tokens  = $user_id ? ( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array() ) : array();
 
 	if ( ! $tokens || ! class_exists( 'WP_Session_Tokens' ) ) {
-		return 'leave';
+		return array();
 	}
 
 	$manager = \WP_Session_Tokens::get_instance( $user_id );
-	$no_code = array();
+	$counted = null;
 
 	foreach ( array_keys( $tokens ) as $token ) {
 		$session = '' === (string) $token ? null : $manager->get( (string) $token );
 
-		if ( is_array( $session ) && \WPVIP\SSO\TwoFactorSetup\session_passed_a_counted_factor( $session ) ) {
+		if ( ! is_array( $session ) || ( isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] !== $site ) ) {
+			return array();
+		}
+
+		if ( \WPVIP\SSO\TwoFactorSetup\session_passed_a_counted_factor( $session ) ) {
+			if ( null === $counted ) {
+				$actor   = get_userdata( $user_id );
+				$counted = $actor ? challenge_providers( $actor ) : array();
+			}
+
+			if ( in_array( (string) ( $session['two-factor-provider'] ?? '' ), $counted, true ) ) {
+				continue;
+			}
+
+			return array();
+		}
+
+		if ( ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time() && 'pass' === ( $session[ SESSION_SETUP_VIA ] ?? '' ) ) {
 			continue;
 		}
 
-		if ( ! is_array( $session ) ) {
-			$no_code[] = 'stamp';
-		} elseif ( ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time() ) {
-			$no_code[] = 'pass' === ( $session[ SESSION_SETUP_VIA ] ?? '' ) ? 'pass' : 'stamp';
-		} elseif ( ! empty( $session['vip_saml'] ) ) {
-			$no_code[] = 'stamp';
-		} else {
-			$no_code[] = 'other';
-		}
+		return array();
 	}
 
-	if ( ! $no_code ) {
-		return 'clear';
-	}
-
-	if ( ! required() ) {
-		return 'stamp';
-	}
-
-	return in_array( 'stamp', $no_code, true ) ? 'stamp' : 'leave';
+	return array( $site );
 }
 
 // --- The session gate (second layer) -------------------------------------------

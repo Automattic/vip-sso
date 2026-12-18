@@ -204,7 +204,8 @@ class TwoFactorOperatorSurfaceTest extends TestCase {
 		$this->assertSame( 'warn', $check['status'] );
 		$this->assertStringContainsString( 'per-site mode and sites 3, 4 (of 4 other site(s) examined) have two-factor off or let users without a factor sign in to set one up', $check['message'] );
 		$this->assertStringContainsString( 'belongs to the user on every site of the network', $check['message'], 'says factors are network-wide' );
-		$this->assertStringContainsString( 'stamp', $check['message'], 'names what keeps refuse mode strict' );
+		$this->assertStringContainsString( 'this site trusts it', $check['message'], 'names what keeps refuse mode strict' );
+		$this->assertStringNotContainsString( '_vip_sso_2fa_unverified', $check['message'] );
 		$this->assertSame( [ 3, 4 ], $check['detail']['sibling_sites_weaker'] );
 		$this->assertSame( 4, $check['detail']['sibling_sites_examined'], 'the main site and sites 3, 4 and 5' );
 	}
