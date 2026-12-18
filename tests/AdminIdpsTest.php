@@ -189,7 +189,12 @@ class AdminIdpsTest extends TestCase {
 
 	private function page(): string {
 		ob_start();
-		AdminIdps\render();
+		try {
+			AdminIdps\render();
+		} catch ( \Throwable $e ) {
+			ob_end_clean();
+			throw $e;
+		}
 
 		return (string) ob_get_clean();
 	}
