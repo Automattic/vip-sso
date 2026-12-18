@@ -12,6 +12,9 @@
  *    The same table holds the per-account binding lock (KIND_BINDING_LOCK):
  *    one row per account, taken by the same `INSERT IGNORE`, expiring after
  *    BINDING_LOCK_TTL seconds and removed by an exact-key delete.
+ *    KIND_REGISTRY_LOCK (8) is the try-lock on the bound-IdP registry option
+ *    (key `bound-idps`, same TTL and exact-token release): Identity takes it
+ *    around every read-modify-write of that option.
  *    The two-factor challenge also claims here (0.17.0 red team RT-P-03):
  *    KIND_2FA_FORM spends a challenge form token once, KIND_2FA_ATTEMPT
  *    takes one of a challenge's few code attempts, both until the
@@ -737,6 +740,22 @@ function last_read_error(): string {
 }
 
 /**
+ * Send this request's later reads to the primary database when the drop-in
+ * offers it (VIP's HyperDB: `send_reads_to_masters()`); nothing elsewhere.
+ * Used before a read that must be current, the registry's fresh read and the
+ * holder lookup (verify 0.18.0 r3 R3-02). Rare paths only.
+ *
+ * @return void
+ */
+function reads_to_primary(): void {
+	global $wpdb;
+
+	if ( is_object( $wpdb ) && method_exists( $wpdb, 'send_reads_to_masters' ) ) {
+		$wpdb->send_reads_to_masters();
+	}
+}
+
+/**
  * Whether any account has a user meta row with this key and value: one
  * `SELECT 1 ... LIMIT 1` on the table's `meta_key` index, which the statement
  * names (as role_holders() does). No SQL_CALC_FOUND_ROWS, no ORDER BY, no
@@ -751,6 +770,8 @@ function last_read_error(): string {
  */
 function meta_value_held( string $meta_key, string $meta_value ): ?bool {
 	global $wpdb;
+
+	reads_to_primary();
 
 	if ( ! is_object( $wpdb ) || '' === $meta_key || '' === $meta_value || ! is_string( $wpdb->usermeta ?? null ) || '' === $wpdb->usermeta ) {
 		return null;
