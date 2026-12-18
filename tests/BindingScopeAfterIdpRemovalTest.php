@@ -380,7 +380,8 @@ class BindingScopeAfterIdpRemovalTest extends TestCase {
 
 		$stub->pinned_at = array();
 		$stub->queries   = array();
-		$this->assertTrue( idp_scoped() );
+		// Nobody is bound under brand-b any more, so this lookup forgets it and scoping turns off.
+		$this->assertFalse( idp_scoped() );
 
 		$lookup = array_keys( $this->holder_lookups_at( $stub->queries ) );
 
