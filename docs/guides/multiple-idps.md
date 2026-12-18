@@ -34,14 +34,14 @@ Each IdP has a **key**: a short name you choose, such as `partner`. The primary 
 
 1. A sign-in starts, and the site picks the IdP: the one in the `vip_sso_idp` start argument, the only one offered, one the [`vip_sso_sign_in_idp`](hooks.md#vip_sso_sign_in_idp) filter chooses, or the one the person selects on the chooser page.
 2. The person signs in at that IdP.
-3. The response comes back to `/sso/verify`. The site finds the IdP by the one `Issuer` in the response, compared byte for byte with the configured entity IDs, and verifies the response with that IdP's certificates only. A response from an `Issuer` that no IdP owns is refused as `idp_unknown`.
+3. The response comes back to `/sso/verify`. The site finds the IdP by the one `Issuer` in the response, compared byte for byte with the configured entity IDs, and verifies the response with that IdP's certificates only. A response from an `Issuer` that no IdP owns is refused as `idp_unknown`. One exception: when the primary IdP is configured from a metadata document and `VIP_SAML_IDP_ENTITY_ID` is not set, the site does not know the primary's entity ID at this point, so such a response is judged as the primary's and refused by the primary's own issuer check, with another reason. Set `VIP_SAML_IDP_ENTITY_ID` to get `idp_unknown`.
 4. The site checks that the email address in the response belongs to a domain that this IdP serves, then matches or creates the account, binds it to this IdP, and maps roles with this IdP's role map.
 
 The choice is locked for the whole request. Nothing the browser sends afterward can switch a response to another IdP's settings. With `VIP_SAML_REJECT_UNSOLICITED` on, a sign-in that you start at one IdP cannot be finished with a response from another: the start record carries a tag of the IdP, and a response for a different one is refused as `unbound_request`.
 
 With `VIP_SAML_REJECT_UNSOLICITED` off, which is the default, no start record is kept, so that tag does not exist. Any loaded IdP can then post a response that the site accepts without a start, as it accepts an IdP-initiated sign-in from the primary. That is login cross-site request forgery: a person who has an account at any loaded IdP can have a victim's browser sign the victim in to that person's own account. It gives no access to anyone else's account. Turn `VIP_SAML_REJECT_UNSOLICITED` on when you load more than one IdP, unless a site depends on sign-in that starts at an IdP.
 
-With one IdP offered on a site, nothing in the sign-in changes and nothing is read from the request.
+With only the primary IdP loaded, nothing in the sign-in changes and nothing is read from the request. With one IdP offered on a site, the login screen looks as it did, but while other IdPs are loaded the site still reads the response's `Issuer` to choose among them.
 
 ## Add an IdP
 
@@ -79,7 +79,7 @@ define( 'VIP_SAML_IDPS', wp_json_encode( array(
 ) ) );
 ```
 
-Load the certificate from a secret store, not from the repository. When the list comes from code, it is the whole list: it is never merged with the stored option, even when it is empty, and the screen is read-only with the note "The list is set in code (VIP_SAML_IDPS or VIP_SSO_CONFIG), so this screen cannot change it." The list is never read from a `vip_simple_saml_config_source` filter.
+Load the certificate from a secret store, not from the repository. When the list comes from code, it is the whole list: it is never merged with the stored option, even when it is an empty list or a value that cannot be read (an empty string counts as not set), and the screen is read-only with the note "The list is set in code (VIP_SAML_IDPS or VIP_SSO_CONFIG), so this screen cannot change it." The list is never read from a `vip_simple_saml_config_source` filter.
 
 ### Fields of an entry
 
@@ -118,8 +118,9 @@ The 10th additional IdP is not loaded, and the audit log records the reason `cap
 Every additional IdP lists the email domains it serves, and the site refuses an account from any other domain. When 2 or more IdPs are loaded, a sign-in is refused as `identity_refused` with the reason `idp_domain` unless the domain of the email address in the response belongs to the IdP that verified the response. The NameID stands in for the address when the response carries no email attribute.
 
 - No two IdPs may list the same domain.
-- The primary IdP serves `*` by default: every domain that no additional IdP lists, and a response with no email address. To list domains for the primary instead, set `VIP_SAML_IDP_EMAIL_DOMAINS` or the `idp_email_domains` key of `VIP_SSO_CONFIG`. These are read only when an additional IdP exists, and there is no settings-screen field for them.
+- The primary IdP serves `*` by default: every domain that no additional IdP lists, and a response with no email address. To list domains for the primary instead, set `VIP_SAML_IDP_EMAIL_DOMAINS` or the `idp_email_domains` key of `VIP_SSO_CONFIG`. They take effect only when an additional IdP is loaded, and there is no settings-screen field for them.
 - A domain with characters outside ASCII is compared in its IDNA form, and a domain that cannot be converted fails closed.
+- Domains match exactly. `partner.example` does not cover `eu.partner.example`: with the primary's default `*`, that subdomain belongs to the primary. List every subdomain an IdP serves.
 - When a site's own matcher returns an account, the account's own email address must be in the verifying IdP's domains too.
 
 This is the control that keeps one IdP's administrator from signing in as someone in a domain that belongs to another IdP.
@@ -130,7 +131,7 @@ Each additional IdP has its own **Group attribute** and **Role map**. The primar
 
 - An IdP with an empty role map never uses the primary's map. What it does depends on `VIP_SAML_MANAGE_ROLES`:
   - **`VIP_SAML_MANAGE_ROLES` on (`true`).** Every sign-in resets the person's roles to the VIP default role (`VIP_SAML_DEFAULT_ROLE`, else the Default role setting). A role someone gave by hand is replaced at the next sign-in. In network mode Super Admin is revoked at the next sign-in too.
-  - **`VIP_SAML_MANAGE_ROLES` off or not set.** The IdP changes no role of an existing account. A new account gets the default role of the site where it signs in. Emptying a role map therefore does not take back a role the map granted earlier, Super Admin included. Revoke those roles by hand, for example with `wp user remove-role` and `wp super-admin remove`, and check `wp vip-sso preflight` (`idp_roles`).
+  - **`VIP_SAML_MANAGE_ROLES` off or not set.** The IdP changes no role of an existing account. A new account gets the default role of the site where it signs in. Emptying a role map therefore does not take back a role the map granted earlier, Super Admin included. Revoke those roles by hand, for example with `wp user remove-role` and `wp super-admin remove`. `wp vip-sso bindings --idp=<key> --status=all` lists the IdP's administrator-level accounts.
 - The role map has the same format as the primary's. Read [Role mapping](role-mapping.md).
 - `VIP_SAML_MANAGE_ROLES` is one site-wide switch. While it is off, no IdP maps roles, and preflight warns when an additional IdP has a map.
 - `VIP_SAML_DEFAULT_ROLE` is shared, but for an additional IdP the `superadmin` keyword is removed at any depth. An additional IdP can grant Super Admin only through its own role map, and `wp vip-sso preflight` names the groups that map to an administrator-level role or to `superadmin` in the `idp_roles` check.
@@ -173,6 +174,7 @@ An account is bound to the identity that signed in and to the IdP that verified 
 - To move an account to another IdP, run `wp vip-sso bind <user> --replace --next-sign-in --idp=<key>`. Only a sign-in verified by that IdP can use the approval, and the person's email domain must be one of that IdP's domains. Read [`bind`](wp-cli.md#wp-vip-sso-bind).
 - A new account that an additional IdP creates is bound to that IdP at once, except an account created from a transient NameID, which cannot be bound (the same rule as for the primary).
 - Binding stays per IdP for as long as any account is bound to an IdP that is no longer loaded. If you remove or turn off the last additional IdP, the primary still cannot sign in to the accounts that IdP bound: the sign-in is refused as `identity_mismatch` with `mismatch` set to `idp`, until you rebind them.
+- Changing an IdP's entity ID on the screen leaves the accounts it bound under the old entity ID: they are refused as `identity_mismatch` until you rebind them with `--idp=<key>`. The same holds for the primary: while an additional IdP is loaded, or accounts are still bound to one that is not, a change of the primary's entity ID (for example a tenant move) refuses every account the primary bound. Rebind them with `wp vip-sso bind <user> --replace --next-sign-in`.
 
 ## Use per-site mode
 
@@ -228,7 +230,7 @@ The `vip-sso/status` ability lists the IdPs in `idps` and counts the rejected en
 
 ## Audit lines
 
-With more than 1 IdP loaded, these lines carry an `idp` field with the key of the IdP, or `none` when no IdP was selected: `sign_in_response_refused`, `sign_in_start_refused`, `identity_refused`, `login`. Changes on the screen are written as `idp_list_changed` and `idp_list_change_refused`. Read [Audit log](audit-log.md).
+With more than 1 IdP loaded, these lines carry an `idp` field with the key of the IdP, or `none` when no IdP was selected: `sign_in_response_refused`, `sign_in_start_refused`, `identity_refused`, `user_provisioned` and `login`. Changes on the screen are written as `idp_list_changed` and `idp_list_change_refused`. Read [Audit log](audit-log.md).
 
 ## Troubleshoot
 
@@ -255,7 +257,7 @@ The screen refuses a save that would make the loader skip both of two conflictin
 |---|---|
 | `sign_in_start_refused`, reason `idp_unknown` | The `vip_sso_idp` argument names a key that no IdP has. |
 | `sign_in_start_refused`, reason `idp_not_offered` | The IdP exists, but is not offered on this site. |
-| `sign_in_response_refused`, reason `idp_unknown` | The response came from an `Issuer` that no loaded IdP owns. Check the entity ID with the IdP administrator. |
+| `sign_in_response_refused`, reason `idp_unknown` | The response came from an `Issuer` that no loaded IdP owns. Check the entity ID with the IdP administrator. With a primary configured from metadata and no `VIP_SAML_IDP_ENTITY_ID`, the same response is refused by the primary's own issuer check instead, with another reason than `idp_unknown`. |
 | `identity_refused`, reason `idp_domain` | The person's email domain is not one of the IdP's domains. Add the domain to the IdP, or use the person's own IdP. |
 | `identity_refused`, reason `identity_mismatch` with `mismatch` set to `idp` | The account is bound to another IdP. Move it with `bind --replace --next-sign-in --idp=<key>`. |
 | `session_refused`, reason `idp_not_loaded` | The IdP that started the session was removed, turned off or replaced (another entity ID or certificate under the same key), on a site that forces SSO. The person signs in again through an IdP that is loaded. |

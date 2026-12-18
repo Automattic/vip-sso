@@ -219,7 +219,7 @@ runtime_config:
       help: Extra hosts sign-in may hand off to, besides the network's own sites.
 
 release:
-  plugin_version: 0.17.0
+  plugin_version: 0.18.0
   version_strategy: latest
   migration_required: false
-  changelog: Adds opt-in WordPress two-factor after SSO sign-in (off by default), with its three settings on the VIP Dashboard form.
+  changelog: Adds up to 9 additional identity providers next to the primary one, each with its own certificates, email domains and role map, chosen on the login screen or a chooser page. Nothing changes on a site that adds none.

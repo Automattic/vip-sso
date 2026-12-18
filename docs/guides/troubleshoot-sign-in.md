@@ -210,7 +210,7 @@ The site has more than one identity provider, and the sign-in link named one tha
 
 ### The sign-in response could not be accepted, and the audit log says `idp_unknown`
 
-The organization's identity provider sent a response with an `Issuer` that no identity provider of the site has. Most often the entity ID on the site is different from the one the identity provider sends. The site administrator compares them (`wp vip-sso idp list`) and corrects the entity ID. No certificate is tried for such a response.
+The organization's identity provider sent a response with an `Issuer` that no identity provider of the site has. Most often the entity ID on the site is different from the one the identity provider sends. The site administrator compares them (`wp vip-sso idp list`) and corrects the entity ID. No certificate is tried for such a response. When the primary identity provider is configured from a metadata document and `VIP_SAML_IDP_ENTITY_ID` is not set, such a response is refused by the primary's own issuer check instead, with another reason.
 
 ### This sign-in could not be matched to an account, with the reason `idp_domain`
 
@@ -232,7 +232,7 @@ This notice appears in WP Admin, with most menus missing, after a user signs in 
 
 ### Signed out of a site that forces SSO after an identity provider was removed
 
-On a site that forces SSO and has more than one identity provider, a session that began at an identity provider that was removed or turned off is refused. The person signs in again through an identity provider the site still has. The audit log has a `session_refused` line with `reason` `idp_not_loaded`. Read more in [Remove an IdP](multiple-idps.md#remove-an-idp).
+On a site that forces SSO and has more than one identity provider, a session that began at an identity provider that was removed, turned off or replaced (another entity ID, or new certificates, under the same key) is refused. The person signs in again through an identity provider the site still has. The audit log has a `session_refused` line with `reason` `idp_not_loaded`. Read more in [Remove an IdP](multiple-idps.md#remove-an-idp).
 
 ### Two-factor authentication is required on this site
 
