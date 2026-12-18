@@ -116,6 +116,9 @@ test.describe( 'Multisite: bindings record their identity provider', () => {
 		expect( result.other.id, 'an IdP no account is bound under finds nobody' ).toBe( 0 );
 		expect( result.legacy.id, 'a binding with no IdP recorded is still found' ).toBe( result.ids.c );
 		expect( result.unscoped.id, 'network mode: unscoped, the first account with the NameID, as 0.7.1' ).toBeGreaterThan( 0 );
-		expect( result.b.queries, 'the scoped lookup costs what the unscoped one does' ).toBe( result.unscoped.queries );
+		// 0.18.0 (red team PR-01): in network mode idp_scoped() reads the bound-IdP registry
+		// (sitemeta vip_sso_idp_bound), one query on the cold cache this test measures.
+		// Per-site mode answers from per_site_mode() first and never reads it.
+		expect( result.unscoped.queries, 'the unscoped lookup costs the scoped one plus the registry read' ).toBe( result.b.queries + 1 );
 	} );
 } );

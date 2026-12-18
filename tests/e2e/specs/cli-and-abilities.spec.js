@@ -291,7 +291,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * single-site allowance. The extra FOUND_ROWS() is not chased in 0.9.1.
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
-	const MULTISITE_MAIN_QUERIES = 21 + REPLAY_STORE_QUERIES; // + replay_store's Store\status() query.
+	const MULTISITE_MAIN_QUERIES = 22 + REPLAY_STORE_QUERIES; // + replay_store's Store\status() query; 0.18.0: + 1, the bound-IdP registry read (red team PR-01).
 	// (0.14.0, plan D7): 5 + 1, the main site's own Store\role_holders() statement (28 queries at the P1 cell, 27 before). Verify reports the measured value.
 	const MULTISITE_BINDING_QUERIES = 6;
 

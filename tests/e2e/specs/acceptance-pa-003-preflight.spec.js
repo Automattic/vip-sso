@@ -386,7 +386,8 @@ test.describe( 'wp vip-sso preflight', () => {
 	 * chased in 0.9.1 (SecUnit ruling).
 	 */
 	// (0.11.0): +1 for replay_store's Store\status() query (21 + 1 = 22; 27 with the 5 binding queries). The 20 switch events are unchanged: the claim tables are network-wide, so the check switches no site.
-	const MULTISITE_MAIN_MEASURED = { queries: 21 + REPLAY_STORE_QUERIES, switch: 20 };
+	// 0.18.0 (red team PR-01): + 1, the bound-IdP registry read (sitemeta vip_sso_idp_bound) on a cold cache.
+	const MULTISITE_MAIN_MEASURED = { queries: 22 + REPLAY_STORE_QUERIES, switch: 20 };
 	// 0.14.0 (plan D7): 5 + 1, the main site's own role_holders() statement. Verify reports the measured value.
 	const MULTISITE_BINDING_QUERIES = 6;
 
@@ -425,7 +426,7 @@ test.describe( 'wp vip-sso preflight', () => {
 		const m = metrics( r );
 		expect( m.off, 'no switch_to_blog to a site other than the main site' ).toBe( 0 );
 		expect( m.switch, 'site switches' ).toBeLessThanOrEqual( 20 );
-		expect( m.queries, 'queries' ).toBeLessThanOrEqual( 28 ); // 0.14.0: 27 + the main site's own role_holders() statement
+		expect( m.queries, 'queries' ).toBeLessThanOrEqual( 29 ); // 0.14.0: 27 + the main site's own role_holders() statement; 0.18.0: + 1, the bound-IdP registry read (PR-01)
 		expect( m.http ).toEqual( [] );
 	} );
 
