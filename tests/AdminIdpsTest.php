@@ -34,6 +34,11 @@ class AdminIdpsTest extends TestCase {
 	private string $log = '';
 
 	protected function setUp(): void {
+		// php-saml 3.x declares implicitly nullable parameters; PHP 8.4+ reports
+		// E_DEPRECATED when the class first loads inside the child process, and
+		// PHPUnit turns it into an exception. Vendor code is never edited.
+		error_reporting( error_reporting() & ~E_DEPRECATED );
+
 		foreach ( array(
 			'current_user_can'    => static fn( $cap ) => in_array( $cap, $GLOBALS['__wp_user_caps'] ?? array(), true ),
 			'add_settings_error'  => static function ( $setting, $code, $message, $type = 'error' ) {

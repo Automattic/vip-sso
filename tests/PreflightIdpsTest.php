@@ -292,7 +292,10 @@ class PreflightIdpsTest extends TestCase {
 
 		$this->assertSame( 'fail', $check['status'] );
 		$this->assertStringContainsString( 'Identity provider brand-b: the role map names roles that do not exist on this site: no-such-role.', $check['message'] );
-		$this->assertStringContainsString( 'changes no role: B', $check['message'] );
+		// A fail carries the warnings found alongside it in detail.warnings
+		// (Preflight\resolve()), not in the message.
+		$this->assertStringNotContainsString( 'changes no role', $check['message'] );
+		$this->assertStringContainsString( 'changes no role: B', implode( ' ', $check['detail']['warnings'] ?? array() ) );
 	}
 
 	public function test_a_group_attribute_with_no_map_and_a_map_with_role_management_off_warn(): void {

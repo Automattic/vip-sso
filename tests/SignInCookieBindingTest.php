@@ -209,7 +209,12 @@ class SignInCookieBindingTest extends TestCase {
 				try {
 					refuse_unsolicited_response();
 				} finally {
-					$out['reads'] = count( $GLOBALS['__wp_option_names_read'] ) + count( $GLOBALS['wpdb']->queries ) - $queries;
+					// The multi-IdP registry (0.18.0) reads three fixed-name options on a
+					// refusal to name the IdP in the audit line. None is keyed by anything
+					// the request sent, so they cannot grow with attacker input; every
+					// other option read and every statement still counts.
+					$registry     = [ 'vip_simple_saml_settings', 'sso_idp_metadata', 'vip_sso_idps' ];
+					$out['reads'] = count( array_diff( $GLOBALS['__wp_option_names_read'], $registry ) ) + count( $GLOBALS['wpdb']->queries ) - $queries;
 				}
 
 				if ( null !== accepted_sign_in_request() ) {

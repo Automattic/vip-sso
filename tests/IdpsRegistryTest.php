@@ -22,6 +22,11 @@ class IdpsRegistryTest extends TestCase {
 	private $previous_log = false;
 
 	protected function setUp(): void {
+		// php-saml 3.x declares implicitly nullable parameters; PHP 8.4+ reports
+		// E_DEPRECATED when the class first loads inside the child process, and
+		// PHPUnit turns it into an exception. Vendor code is never edited.
+		error_reporting( error_reporting() & ~E_DEPRECATED );
+
 		$this->log          = (string) tempnam( sys_get_temp_dir(), 'vip-sso-idps-log' );
 		$this->previous_log = ini_set( 'error_log', $this->log );
 

@@ -830,6 +830,29 @@ class SignInBindingTest extends TestCase {
 	// --- hardening (red-team V-02, V-05) ----------------------
 
 	/** Option names under the sign-in record prefixes that a callable read. */
+	/**
+	 * Core's notoptions less the multi-IdP registry's three fixed-name options
+	 * (0.18.0): a refusal or claim names the IdP, so the registry reads them and
+	 * a site that stores none has them recorded as absent. No name is keyed by
+	 * the request, so no sign-in record miss is among them.
+	 *
+	 * @return array Blog => name => true, empty blogs dropped.
+	 */
+	private static function notoptions_without_registry(): array {
+		$registry = [ 'vip_simple_saml_settings' => true, 'sso_idp_metadata' => true, 'vip_sso_idps' => true ];
+		$out      = [];
+
+		foreach ( $GLOBALS['__wp_notoptions'] as $blog => $names ) {
+			$left = array_diff_key( array_filter( (array) $names ), $registry );
+
+			if ( $left ) {
+				$out[ $blog ] = $left;
+			}
+		}
+
+		return $out;
+	}
+
 	private static function record_reads( callable $fn ): array {
 		$GLOBALS['__wp_option_names_read'] = [];
 		$fn();
@@ -890,7 +913,7 @@ class SignInBindingTest extends TestCase {
 		}
 
 		$this->assertSame( [], self::rows(), 'and nothing written' );
-		$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'and nothing cached' );
+		$this->assertSame( [], self::notoptions_without_registry(), 'and nothing cached' );
 	}
 
 	/**
@@ -911,7 +934,7 @@ class SignInBindingTest extends TestCase {
 				$result = $this->deliver( self::response( '_made-up' ), $cookie );
 			} );
 
-			$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'the miss is not cached on any site' );
+			$this->assertSame( [], self::notoptions_without_registry(), 'the miss is not cached on any site' );
 			$this->assertSame( 'unknown_request', $result['events'][0]['reason'] ?? null );
 			$this->assertSame( [ '_transient_vip_sso_authn_req_' . hash( 'sha256', $cookie ) ], $reads, 'one lookup, keyed by the nonce' );
 			$this->assertFalse( wp_installing(), 'restored' );
@@ -1058,7 +1081,7 @@ class SignInBindingTest extends TestCase {
 			$this->assertSame( 'unknown_request', $result['events'][0]['reason'] ?? null );
 			$this->assertSame( [ $name ], self::request_record_reads( $reads ), 'made up: one direct read' );
 			$this->assertSame( [ [ 1, 'options', $name ] ], self::record_cache_gets(), 'made up: one cache lookup' );
-			$this->assertSame( [], $GLOBALS['__wp_notoptions'], 'made up: the miss is not cached on any site' );
+			$this->assertSame( [], self::notoptions_without_registry(), 'made up: the miss is not cached on any site' );
 			$this->assertFalse( wp_installing(), 'made up: restored' );
 		}
 	}
@@ -1179,7 +1202,7 @@ class SignInBindingTest extends TestCase {
 
 		$this->deliver( self::response( '_made-up-' . bin2hex( random_bytes( 4 ) ) ), null );
 
-		$this->assertSame( [], array_filter( $GLOBALS['__wp_notoptions'] ) );
+		$this->assertSame( [], self::notoptions_without_registry() );
 		$this->assertFalse( wp_installing() );
 		$this->assertSame( 1, get_current_blog_id() );
 	}
@@ -1527,7 +1550,8 @@ class SignInBindingTest extends TestCase {
 		// miss is ever cached.
 		$notoptions = $GLOBALS['__wp_notoptions'];
 		unset( $notoptions[1]['vip_sso_sp_signing_keypair'] );
-		$this->assertSame( [], array_filter( $notoptions ), 'and no miss is ever cached' );
+		$GLOBALS['__wp_notoptions'] = $notoptions;
+		$this->assertSame( [], self::notoptions_without_registry(), 'and no miss is ever cached' );
 		$this->assertGreaterThanOrEqual( $reads, count( $GLOBALS['__wp_option_names_read'] ) );
 	}
 

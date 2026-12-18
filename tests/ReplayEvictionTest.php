@@ -173,13 +173,16 @@ class ReplayEvictionTest extends TestCase {
 
 	public function test_a_claim_won_on_a_subsite_schedules_nothing_and_reads_no_cron_option(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
-		$GLOBALS['__wp_current_blog'] = 4;
-		$GLOBALS['__wp_option_reads'] = 0;
+		$GLOBALS['__wp_current_blog']      = 4;
+		$GLOBALS['__wp_option_names_read'] = [];
 
 		$this->assertFalse( is_replayed_assertion( $this->id(), time() + 300 ) );
 
 		$this->assertSame( [], $GLOBALS['__wp_cron'], 'the main site books the purge when a record is written there or its own claim is won' );
-		$this->assertSame( 0, $GLOBALS['__wp_option_reads'] );
+		// The multi-IdP registry (0.18.0) reads three fixed-name options to key the
+		// claim by IdP; nothing else is read, the cron option least of all.
+		$registry = [ 'vip_simple_saml_settings', 'sso_idp_metadata', 'vip_sso_idps' ];
+		$this->assertSame( [], array_values( array_diff( $GLOBALS['__wp_option_names_read'], $registry ) ), 'only the registry\'s fixed-name options are read' );
 	}
 
 	public function test_a_claim_the_store_cannot_take_schedules_no_purge(): void {

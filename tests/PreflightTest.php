@@ -4095,6 +4095,7 @@ class PreflightTest extends TestCase {
 				$GLOBALS['__wp_option_reads']       = 0;
 				$GLOBALS['__wp_get_users_calls']    = 0;
 				\WPVIP\SSO\Config\slo_own_keys( true ); // each size is a fresh request
+				\WPVIP\SSO\Idps\reset_request_state(); // the registry's memo too, or the 2nd size skips its reads (V-04b)
 
 				$report = run();
 

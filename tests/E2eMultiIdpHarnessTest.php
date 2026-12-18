@@ -74,6 +74,7 @@ class E2eMultiIdpHarnessTest extends TestCase {
 			$made = array_merge( $made, $m[1] );
 		}
 
+		$honored[1] = array_values( array_unique( $honored[1] ) );
 		$this->assertEqualsCanonicalizing( $honored[1], array_values( array_intersect( array_unique( $made ), $honored[1] ) ), 'every flag the instance honors is used' );
 		$this->assertSame( array(), array_values( array_diff( array_unique( $made ), $honored[1] ) ), 'no spec makes a flag the instance ignores' );
 		$this->assertSame( 1, substr_count( $instance, "define( 'VIP_SAML_IDPS'" ), 'the code source is defined once' );

@@ -460,6 +460,15 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertIsBool( $status['two_factor_available'] );
 		unset( $status['require_2fa'], $status['two_factor_scope'], $status['two_factor_unenrolled'], $status['two_factor_available'] );
 
+		// Added the multi-IdP keys (0.18.0): the primary alone is listed and
+		// no additional entry is rejected on any fixture. Hold the rest to the
+		// 7e05ba2 bytes. tests/DiagnosticsAbilitiesTest.php covers them.
+		$this->assertIsArray( $status['idps'] );
+		$this->assertSame( 'primary', $status['idps'][0]['key'] );
+		$this->assertCount( 1, $status['idps'] );
+		$this->assertSame( 0, $status['idps_rejected'] );
+		unset( $status['idps'], $status['idps_rejected'] );
+
 		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form, then hold the rest to the
 		// 7e05ba2 bytes with the form that commit printed in this one key.

@@ -396,7 +396,10 @@ class PA012SoapLogoutFollowupsTest extends TestCase {
 		//   migration after a win (it is deleted); only the purge is booked.
 		// - purge_expired_replay_records(): Store\purge() before the same
 		//   delete_expired_transients( true ) call.
-		$this->assertSame( 'f4a1477b3bdc809e3237ae5d2c624bdf62fe3954eca4cc4cf15b629d257093dd', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() claims on the replay table' );
+		// (0.18.0): is_replayed_assertion() claims replay_scoped_id( $id ), the
+		//   entity ID prefix an additional IdP's IDs carry, so one IdP cannot use
+		//   up another's. The primary's IDs are keyed as they always were.
+		$this->assertSame( 'd6151597a9afd1ce67183bac933382a2a83a1ca79488fa539427dfe278a5a3de', self::fingerprint( 'is_replayed_assertion' ), 'is_replayed_assertion() claims on the replay table' );
 		$this->assertSame( 'c4748393adbd67f0f88cfad38eeb6ba4fe6f7deee0bf5c44669da4f34e6cff0d', self::fingerprint( 'claim_replay' ), 'claim_replay() is the one place a claim is decided' );
 		$this->assertSame( '93d816e2ac63515900779e43a8152fd77c3a2301f0f91b7769ee6a7255c1e511', self::fingerprint( 'purge_expired_replay_records' ), 'purge_expired_replay_records() runs Store\\purge() first' );
 		$this->assertNull( self::fingerprint( 'add_replay_row' ), 'add_replay_row() is deleted' );
