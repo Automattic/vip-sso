@@ -23,8 +23,10 @@ const {
 const PAGE = `${ BASE }/wp-admin/options-general.php?page=vip-sso-idps`;
 
 const TAGS = [ 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa' ];
-// The same documented false positives as accessibility.spec.js: core's admin bar, the VIP debug badge, Query Monitor.
-const EXCLUDE = [ '#wp-admin-bar-query-monitor', '#wp-admin-bar-root-default', 'a8c-debug' ];
+// The same documented false positives as accessibility.spec.js: core's admin bar and Query Monitor are excluded by selector.
+// The VIP debug badge (a[title="Click to disable Debug Mode"]) has no class or tag of its own to exclude, so its nodes are
+// filtered by their HTML, as two-factor-accessibility.spec.js does (verify 0.18.0 r2 R2-03).
+const EXCLUDE = [ '#wp-admin-bar-query-monitor', '#wp-admin-bar-root-default' ];
 
 async function expectNoViolations( page, label ) {
 	let builder = new AxeBuilder( { page } ).withTags( TAGS );
@@ -32,7 +34,10 @@ async function expectNoViolations( page, label ) {
 		builder = builder.exclude( selector );
 	}
 	const results = await builder.analyze();
-	expect( results.violations.map( ( v ) => ( { id: v.id, nodes: v.nodes.map( ( n ) => n.target.join( ' ' ) ) } ) ), `${ label }: axe WCAG 2.2 AA violations` ).toEqual( [] );
+	const violations = results.violations
+		.map( ( v ) => ( { id: v.id, nodes: v.nodes.filter( ( n ) => ! n.html.includes( 'a8c-debug' ) ).map( ( n ) => n.target.join( ' ' ) ) } ) )
+		.filter( ( v ) => v.nodes.length > 0 );
+	expect( violations, `${ label }: axe WCAG 2.2 AA violations` ).toEqual( [] );
 }
 
 const B_USER = 'mi-adm-b';

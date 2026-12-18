@@ -207,6 +207,43 @@ class UninstallTest extends TestCase {
 		$this->assertSame( 0, $GLOBALS['__wp_switch_count'] );
 	}
 
+	// --- the bound-IdP registry (verify 0.18.0 r2 R2-07) ------------------------
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_single_site_uninstall_deletes_the_bound_idp_registry(): void {
+		$GLOBALS['__wp_options'] = [
+			'vip_sso_idp_bound' => [ 'https://b.example.test/entity' => [ 'key' => 'brand-b', 'at' => 5 ] ],
+			'someone_elses'     => 1,
+		];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_options'], 'the registry is gone, nothing else is' );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_network_uninstall_deletes_the_bound_idp_registry_option_and_site_option(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2 ];
+		$GLOBALS['__wp_options']      = [ 'vip_sso_idp_bound' => [ 'e' => [ 'key' => 'k', 'at' => 5 ] ] ];
+		$GLOBALS['__wp_site_options'] = [ 'vip_sso_idp_bound' => [ 'e' => [ 'key' => 'k', 'at' => 5 ] ], 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertArrayNotHasKey( 'vip_sso_idp_bound', $GLOBALS['__wp_options'] );
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_site_options'] );
+	}
+
 	// --- the cached administrator count -------------------------
 
 	/**

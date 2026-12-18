@@ -981,6 +981,21 @@ class IdentityIdpScopeTest extends TestCase {
 		}
 	}
 
+	/** Verify 0.18.0 r2 R2-02: a primary whose entity ID nothing can name still owns the accounts recorded under entity IDs nobody claims. */
+	public function test_cli_bindings_idp_primary_includes_the_accounts_of_an_unnameable_primary(): void {
+		$this->per_site_network();
+		$this->user( 10, 'a1@corp.example', [ 'administrator' ] );
+		$this->user( 11, 'a2@corp.example', [ 'administrator' ] );
+		write_binding( 10, name_id_hash( 'a1@corp.example', self::EMAIL_FORMAT ), 'operator', false, 'https://filter-primary.corp.example/realm' );
+		write_binding( 11, name_id_hash( 'a2@corp.example', self::EMAIL_FORMAT ), 'operator' );
+
+		$run = $this->run_command( static function () {
+			( new \WPVIP\SSO\CLI() )->bindings( [], [ 'status' => 'all', 'idp' => 'primary', 'format' => 'json' ] );
+		} );
+
+		$this->assertSame( [ 10, 11 ], array_map( 'intval', array_column( $run['out'][0][2], 'ID' ) ) );
+	}
+
 	public function test_cli_bindings_shows_the_bound_idp_and_unbind_clears_it(): void {
 		$this->per_site_network();
 		$this->user( 10, 'a1@corp.example', [ 'administrator' ] );

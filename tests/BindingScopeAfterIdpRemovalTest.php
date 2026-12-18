@@ -96,6 +96,11 @@ class BindingScopeAfterIdpRemovalTest extends TestCase {
 		return 0;
 	}
 
+	/** The registry lookups issued so far (one statement each). */
+	private function holder_lookups(): array {
+		return array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => 0 === strpos( $sql, 'SELECT 1 FROM' ) ) );
+	}
+
 	/** An administrator bound under brand-b while brand-b is loaded. */
 	private function bound_under_brand_b(): string {
 		$entity_b = VIP_SSO_Test_Idps::entity_id( 'brand-b' );
@@ -175,10 +180,12 @@ class BindingScopeAfterIdpRemovalTest extends TestCase {
 
 	public function test_a_site_that_never_bound_through_an_additional_idp_makes_no_lookup(): void {
 		$GLOBALS['__wp_get_users_calls'] = 0;
+		$GLOBALS['wpdb']->queries        = array();
 
 		$this->assertFalse( idp_scoped() );
 		$this->assertFalse( idp_scoped() );
 		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'] );
+		$this->assertSame( array(), $GLOBALS['wpdb']->queries, 'no statement either' );
 		$this->assertArrayNotHasKey( 'vip_sso_idp_bound', $GLOBALS['__wp_options'], 'Nothing was written for a site with no additional IdP.' );
 	}
 
@@ -190,17 +197,22 @@ class BindingScopeAfterIdpRemovalTest extends TestCase {
 
 		// Bound just now: the registry trusts it for an hour, no lookup.
 		$GLOBALS['__wp_get_users_calls'] = 0;
+		$GLOBALS['wpdb']->queries        = array();
 		$this->assertTrue( idp_scoped() );
 		$this->assertTrue( idp_scoped() );
 		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'] );
+		$this->assertSame( array(), $this->holder_lookups() );
 
 		// The account is unbound: the next answer makes one lookup on the meta key, finds nobody, and forgets the IdP.
 		$this->assertTrue( clear_binding( 9 ) );
 		reset_request_state();
 		$GLOBALS['__wp_get_users_calls'] = 0;
+		$GLOBALS['wpdb']->queries        = array();
 
 		$this->assertFalse( idp_scoped(), 'Nobody is bound to brand-b any more.' );
-		$this->assertSame( 1, $GLOBALS['__wp_get_users_calls'] );
+		$this->assertSame( 0, $GLOBALS['__wp_get_users_calls'], 'no user query: a pre_get_users filter cannot hide a holder' );
+		$this->assertCount( 1, $this->holder_lookups() );
+		$this->assertSame( 'SELECT 1 FROM `wp_usermeta` FORCE INDEX (meta_key) WHERE meta_key = \'' . \WPVIP\SSO\Security\NAME_ID_IDP_META_KEY . '\' AND meta_value = \'' . addslashes( $entity_b ) . '\' LIMIT 1', $this->holder_lookups()[0], 'existence only: no found-rows count, no ordering' );
 		$this->assertSame( array(), $GLOBALS['__wp_options']['vip_sso_idp_bound'] );
 		$this->assertSame( array(), unloaded_bound_idps() );
 		$this->assertSame( '', removed_idp_key( $entity_b ) );
@@ -225,5 +237,119 @@ class BindingScopeAfterIdpRemovalTest extends TestCase {
 		$this->assertSame( 'brand-b', loaded_idp_key( $entity_b ) );
 		$this->assertSame( 'primary', loaded_idp_key( self::IDP_A ) );
 		$this->assertSame( array(), unloaded_bound_idps(), 'Loaded, so not an unloaded IdP.' );
+	}
+
+	public function test_a_filter_supplied_primary_owns_the_entity_ids_nobody_else_claims(): void {
+		$entity_b = $this->bound_under_brand_b();
+
+		// R2-02: no constant and no readable metadata, so the primary's entity ID is unknown here.
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+
+		$this->assertSame( array(), Idps\primary()['entity_ids'] );
+		$this->assertSame( 'primary', loaded_idp_key( 'https://filter-primary.example.test/entity' ), 'an entity nobody claims is the unknown primary\'s' );
+		$this->assertSame( '', loaded_idp_key( $entity_b ), 'a remembered removed IdP never is (rule 2 before rule 3)' );
+		$this->assertSame( '', loaded_idp_key( '' ) );
+	}
+
+	public function test_a_primary_that_names_its_entity_id_does_not_own_an_unknown_one(): void {
+		$this->bound_under_brand_b();
+
+		$this->assertSame( array( self::IDP_A ), Idps\primary()['entity_ids'] );
+		$this->assertSame( '', loaded_idp_key( 'https://gone.example.test/entity' ), 'rule 4: removed' );
+		$this->assertSame( 'primary', loaded_idp_key( self::IDP_A ) );
+	}
+
+	public function test_forgetting_an_idp_keeps_one_another_request_remembered_meanwhile(): void {
+		$entity_b = $this->bound_under_brand_b();
+		$entity_c = 'https://idp-c.corp.example/realm';
+
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+
+		// An unbind asks for a new look; the request that makes it finds nobody under brand-b.
+		$this->assertTrue( clear_binding( 9 ) );
+		reset_request_state();
+
+		// Meanwhile another request remembers a first binding under a third IdP (R2-04: the slower whole-option write used to drop it).
+		$GLOBALS['wpdb']->interleave(
+			'store:meta_holder:after',
+			static function () use ( $entity_c ) {
+				$registry              = \WPVIP\SSO\Identity\bound_idp_registry( true );
+				$registry[ $entity_c ] = array(
+					'key' => 'brand-c',
+					'at'  => time(),
+				);
+				\WPVIP\SSO\Identity\store_bound_idp_registry( $registry );
+			}
+		);
+
+		$this->assertTrue( idp_scoped(), 'brand-c is remembered and not loaded' );
+		$stored = \WPVIP\SSO\Identity\bound_idp_registry( true );
+
+		$this->assertArrayNotHasKey( $entity_b, $stored, 'brand-b is forgotten' );
+		$this->assertArrayHasKey( $entity_c, $stored, 'and brand-c, written meanwhile, survives' );
+		$this->assertSame( '', removed_idp_key( $entity_b ) );
+		$this->assertSame( 'brand-c', removed_idp_key( $entity_c ) );
+	}
+
+	public function test_an_idp_noted_again_after_the_lookup_began_is_not_forgotten(): void {
+		$entity_b = $this->bound_under_brand_b();
+
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+		$this->assertTrue( clear_binding( 9 ) );
+		reset_request_state();
+
+		// A new account binds under brand-b while the lookup runs: the entry is noted afresh, so the old answer ("nobody") no longer applies.
+		$GLOBALS['wpdb']->interleave(
+			'store:meta_holder:after',
+			static function () use ( $entity_b ) {
+				$registry                = \WPVIP\SSO\Identity\bound_idp_registry( true );
+				$registry[ $entity_b ]['at'] = time() + 5;
+				\WPVIP\SSO\Identity\store_bound_idp_registry( $registry );
+			}
+		);
+
+		$this->assertTrue( idp_scoped() );
+		$this->assertSame( 'brand-b', removed_idp_key( $entity_b ), 'still remembered' );
+	}
+
+	public function test_nothing_is_forgotten_while_the_registry_lock_is_held_by_another_request(): void {
+		$entity_b = $this->bound_under_brand_b();
+
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+		$this->assertTrue( clear_binding( 9 ) );
+		reset_request_state();
+
+		$GLOBALS['wpdb']->seed_replay( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK, 'bound-idps', time() + 30 );
+
+		$this->assertTrue( idp_scoped(), 'the forget could not be written, so brand-b stays remembered (fails closed)' );
+		$this->assertSame( 'brand-b', removed_idp_key( $entity_b ) );
+		$this->assertNotNull( $GLOBALS['wpdb']->replay_row( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK, 'bound-idps' ), 'and the other holder\'s lock is untouched' );
+	}
+
+	public function test_a_failed_lookup_counts_as_still_held(): void {
+		$entity_b = $this->bound_under_brand_b();
+
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+		$this->assertTrue( clear_binding( 9 ) );
+		reset_request_state();
+
+		$GLOBALS['wpdb']->usermeta_meta_key_index = false;
+
+		$this->assertTrue( idp_scoped(), 'an error is never read as "nobody holds it"' );
+		$this->assertSame( 'brand-b', removed_idp_key( $entity_b ) );
+		$this->assertSame( array(), $GLOBALS['wpdb']->replay_rows( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK ), 'no registry write, no lock taken' );
+	}
+
+	public function test_noting_an_idp_takes_and_gives_back_the_registry_lock_and_keeps_what_another_request_wrote(): void {
+		$this->bound_under_brand_b();
+
+		$this->assertSame( array(), $GLOBALS['wpdb']->replay_rows( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK ), 'given back' );
+		$this->assertSame( 'brand-b', removed_idp_key( VIP_SSO_Test_Idps::entity_id( 'brand-b' ) ) );
 	}
 }
