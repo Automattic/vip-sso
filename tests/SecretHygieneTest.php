@@ -116,10 +116,18 @@ class SecretHygieneTest extends TestCase {
 				if ( false !== strpos( $call, "\n" ) ) {
 					++$multi_line;
 				}
+				// Allowlisted, by exact expression: admin-idps.php log_refused() logs an
+				// IdP list key (a short public handle such as `brand-b`, not a credential)
+				// and only after it matches Idps\KEY_PATTERN, else ''. Only that guarded
+				// expression is removed; the rest of the call is still scanned.
+				$scanned = 'admin-idps.php' === basename( $file )
+					? str_replace( "1 === preg_match( Idps\\KEY_PATTERN, \$key ) ? \$key : ''", '', $call )
+					: $call;
+
 				foreach ( $needles as $needle ) {
 					$this->assertStringNotContainsString(
 						$needle,
-						$call,
+						$scanned,
 						sprintf( '%s:%d logs a value that looks like a secret', basename( $file ), $line )
 					);
 				}

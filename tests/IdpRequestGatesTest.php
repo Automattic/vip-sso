@@ -189,15 +189,30 @@ class IdpRequestGatesTest extends TestCase {
 
 	// ---- the record tag binds a response to its IdP ----
 
-	public function test_a_response_for_another_idp_than_the_record_names_is_an_unbound_request(): void {
+	/**
+	 * Post the primary's response against a record carrying $tag.
+	 *
+	 * @param string $tag The IdP tag the record was written with ('' for the primary's).
+	 * @return array{status: ?int, message: string, events: array}
+	 */
+	private function answer_with_record_tag( string $tag ): array {
+		// A php-saml instance exists on a real /sso/verify (upstream builds it
+		// before its handlers run); without one the gate returns at
+		// `! saml_auth()` before it reaches the record tag. The gate also asks
+		// Delegation\is_forwarding(), so load that module.
+		require_once dirname( __DIR__ ) . '/src/delegation.php';
+		$GLOBALS['__saml_instance'] = new class() {
+			public function getLastResponseXML() {
+				return '';
+			}
+		};
+
 		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
 		$nonce = str_repeat( 'c', 64 );
 		$id    = '_req-b';
-		$tag_a = substr( hash( 'sha256', VIP_SSO_Test_Idps::entity_id( 'brand-b' ) ), 0, 16 );
 
-		// The record was written by brand-b's start; the response is the primary's.
 		$GLOBALS['__wp_option_rows'][1][ '_transient_' . \WPVIP\SSO\Security\SIGN_IN_REQUEST_PREFIX . hash( 'sha256', $nonce ) ] = array(
-			'value'    => ( time() + 300 ) . ':' . hash( 'sha256', $id ) . ':' . $tag_a,
+			'value'    => ( time() + 300 ) . ':' . hash( 'sha256', $id ) . ( '' === $tag ? '' : ':' . $tag ),
 			'autoload' => 'no',
 		);
 		$_COOKIE = array( \WPVIP\SSO\Security\SIGN_IN_BINDING_COOKIE => $nonce );
@@ -205,12 +220,29 @@ class IdpRequestGatesTest extends TestCase {
 		VIP_SSO_Test_Idps::request( 'verify', array(), $raw );
 		$_POST = array( 'SAMLResponse' => $raw );
 
-		$result = $this->capture( '\\WPVIP\\SSO\\Security\\refuse_unsolicited_response' );
+		try {
+			return $this->capture( '\\WPVIP\\SSO\\Security\\refuse_unsolicited_response' );
+		} finally {
+			$GLOBALS['__saml_instance'] = false;
+			putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+			$_COOKIE = array();
+		}
+	}
 
-		putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
-		$_COOKIE = array();
+	public function test_a_response_for_another_idp_than_the_record_names_is_an_unbound_request(): void {
+		// The record was written by brand-b's start; the response is the primary's.
+		$tag_b  = substr( hash( 'sha256', VIP_SSO_Test_Idps::entity_id( 'brand-b' ) ), 0, 16 );
+		$result = $this->answer_with_record_tag( $tag_b );
 
 		$this->assertSame( 400, $result['status'] );
 		$this->assertSame( 'unbound_request', $result['events'][0]['reason'] );
+	}
+
+	public function test_a_response_from_the_idp_the_record_names_is_accepted(): void {
+		// The control: a primary record (no tag) answered by the primary.
+		$result = $this->answer_with_record_tag( '' );
+
+		$this->assertNull( $result['status'] );
+		$this->assertSame( array(), $result['events'] );
 	}
 }

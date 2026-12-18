@@ -124,10 +124,17 @@ class LoginChooserTest extends TestCase {
 	public function test_a_label_is_escaped_in_the_form_and_the_chooser(): void {
 		$this->two_idps( array( 'label' => 'B <img src=x onerror=alert(1)> "q"' ) );
 
-		foreach ( array( render_link( '' ), chooser_markup( array( 'brand-b' => 'B <img src=x onerror=alert(1)> "q"' ) ) ) as $html ) {
-			$this->assertStringNotContainsString( '<img', $html );
-			$this->assertStringContainsString( '&lt;img', $html );
-		}
+		// Two layers: Idps\normalize() strips tags with sanitize_text_field() when the
+		// entry loads, so the form's link never holds the tag at all (stricter than
+		// escaping); the chooser renderer escapes whatever label it is handed.
+		$form = render_link( '' );
+		$this->assertStringNotContainsString( '<img', $form );
+		$this->assertStringNotContainsString( 'onerror', $form, 'normalize() already removed the tag' );
+		$this->assertStringContainsString( '&quot;q&quot;', $form, 'what is left is escaped' );
+
+		$chooser = chooser_markup( array( 'brand-b' => 'B <img src=x onerror=alert(1)> "q"' ) );
+		$this->assertStringNotContainsString( '<img', $chooser );
+		$this->assertStringContainsString( '&lt;img', $chooser );
 	}
 
 	public function test_the_hide_switch_still_hides_the_buttons(): void {

@@ -124,6 +124,13 @@ if ( ! function_exists( 'admin_url' ) ) {
 
 if ( ! function_exists( 'wp_login_url' ) ) {
 	function wp_login_url( $redirect = '', $force_reauth = false ) {
+		// A test that needs another answer sets this global for its own duration
+		// (PerSiteSessionOriginTest does); whichever file defines the function
+		// first, the answer comes from here.
+		if ( isset( $GLOBALS['__wp_login_url_override'] ) ) {
+			return ( $GLOBALS['__wp_login_url_override'] )( $redirect, $force_reauth );
+		}
+
 		return 'https://example.com/wp-login.php';
 	}
 }

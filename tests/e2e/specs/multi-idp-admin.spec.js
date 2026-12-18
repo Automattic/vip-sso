@@ -100,7 +100,8 @@ test.describe( 'Multi-IdP: the admin screen, customer style', () => {
 
 		const refused = events.filter( ( e ) => 'idp_list_change_refused' === e.event );
 		expect( refused.length ).toBeGreaterThanOrEqual( 1 );
-		expect( refused[ 0 ].action ).toBe( 'add' );
+		// A refused add is logged as the form action, `save` (docs/guides/audit-log.md: `save` or `remove`).
+		expect( refused[ 0 ].action ).toBe( 'save' );
 		expect( refused[ 0 ].key ).toBe( 'brand-b' );
 		await expect( page.getByRole( 'table', { name: 'Trusted identity providers' } ).getByRole( 'row', { name: /Brand B again/ } ) ).toHaveCount( 0 );
 	} );

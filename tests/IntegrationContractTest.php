@@ -120,7 +120,12 @@ class IntegrationContractTest extends TestCase {
 		// The removed VIP Dashboard sync's names appear once, in the preflight
 		// check that warns about them. They are deliberately not deliverable.
 		$removed = array_keys( \WPVIP\SSO\Preflight\REMOVED_DASHBOARD_SETTINGS );
-		$names   = array_diff( array_unique( $m[1] ), [ 'VIP_SAML_KILL_SWITCH' ], $removed );
+		// The additional IdP list and the primary's label and domains (0.18.0)
+		// are read from VIP_SSO_CONFIG['idps'] and the Dashboard or environment
+		// name directly by the registry (src/idps.php), not through the
+		// manifest key map. The WPVIP_SSO_IDPS name resolves by the prefix rule.
+		$registry = [ 'VIP_SAML_IDPS', 'VIP_SAML_IDP_LABEL', 'VIP_SAML_IDP_EMAIL_DOMAINS' ];
+		$names    = array_diff( array_unique( $m[1] ), [ 'VIP_SAML_KILL_SWITCH' ], $removed, $registry );
 
 		$this->assertSame( [], array_intersect( $removed, array_keys( config_key_map() ) ), 'the removed settings are not in the key map' );
 

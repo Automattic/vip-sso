@@ -36,6 +36,10 @@ class SignInEntryPointsTest extends TestCase {
 			9             => [ 'Delegation\\start_document' ],
 			PHP_INT_MAX   => [ 'Security\\clear_sign_in_flags' ],
 		],
+		// The two-factor challenge (0.17.0) is served from /sso/two_factor; the plugin's only
+		// callback on it is the kill switch closure (a closure is not named here), so the set
+		// is empty and the hook is listed to say it was looked at.
+		'wpsimplesaml_action_two_factor' => [],
 		'wpsimplesaml_action_sls'      => [ 10 => [ 'Security\\action_sls' ] ],
 		'wpsimplesaml_action_metadata' => [ 9 => [ 'SpKey\\serve_managed_metadata' ] ],
 		'wp_authenticate'              => [
@@ -70,6 +74,9 @@ class SignInEntryPointsTest extends TestCase {
 		$filters                 = $GLOBALS['__wp_filters'];
 		$removed                 = $GLOBALS['__wp_removed_actions'];
 		$GLOBALS['__wp_filters'] = [];
+
+		// Not loaded by the shared bootstrap; vip-sso.php requires it.
+		require_once dirname( __DIR__ ) . '/src/delegation.php';
 
 		try {
 			\WPVIP\SSO\bootstrap();
