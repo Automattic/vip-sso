@@ -369,7 +369,7 @@ Read the optional WordPress two-factor requirement after SSO sign-in, list the u
 ### Usage
 
 ```
-wp vip-sso two-factor status
+wp vip-sso two-factor status [--user=<user>]
 wp vip-sso two-factor unenrolled [--format=<format>]
 wp vip-sso two-factor allow-setup <user> [--hours=<hours>]
 wp vip-sso two-factor revoke-setup <user>
@@ -388,7 +388,7 @@ Shows a table of `key` and `value` rows, then, when the requirement is off, the 
 | `scope` | `all` or `admins`, followed by `(configuration)` when it comes from code, `VIP_SSO_CONFIG`, or an environment variable rather than the settings screen. |
 | `unenrolled_mode` | `refuse` or `enroll`, with `(configuration)` in the same way. |
 | `two_factor_available` | `yes`, or `NO (sign-in is refused while the requirement is on)` when the Two Factor plugin, or a method VIP SSO calls on it, is missing. |
-| `provider_types_counted` | Without `--user`: the Two Factor provider types that can count as a second factor, less Email and Dummy, or `n/a` when Two Factor is not available. When a [`vip_sso_two_factor_accepted_providers`](hooks.md#vip_sso_two_factor_accepted_providers) callback is registered, the value says so, because that filter decides per user. With `--user=<user>` (ID, email address or login): the types the challenge accepts for that user, with the filter applied, or `none`. |
+| `provider_types_counted` | Without `--user`: the Two Factor provider types that can count as a second factor, less Email and Dummy, or `n/a` when Two Factor is not available. When a [`vip_sso_two_factor_accepted_providers`](hooks.md#vip_sso_two_factor_accepted_providers) callback is registered, the value says so, because that filter decides per user. With `--user=<user>` (ID, email address or login): the types the challenge accepts for that user, with the filter applied, or `none`. On a network in per-site mode, factors set up on another site that this site does not count yet follow in parentheses. |
 | `setup_pass_hours` | How long a setup pass lasts by default, from 1 to 168, after the [`vip_sso_two_factor_setup_pass_hours`](hooks.md#vip_sso_two_factor_setup_pass_hours) filter. |
 
 ```
@@ -432,7 +432,7 @@ $ vip @example-app.production -- wp vip-sso two-factor allow-setup 12
 $ vip @example-app.production -- wp vip-sso two-factor allow-setup 12 --hours=24
 ```
 
-The command prints `Success: User 12 may sign in once to set up two-factor authentication on this site for the next 24 hours.` and writes a `two_factor_setup_pass_granted` [audit log](audit-log.md) line with `by` set to `0`. It grants a new pass in place of an existing one. It warns, and still stores the pass, when the requirement is off (`The two-factor requirement is off on this site: the pass is stored but nothing asks for it.`) and when the mode is `enroll` (`Mode is enroll: users without two-factor can already sign in to set it up, so the pass changes nothing.`). It refuses with `No user matches that ID, email address or login.` for an unknown user, and with `Give exactly one user: allow-setup <user>.` for none or several.
+The command prints `Success: User 12 may sign in once to set up two-factor authentication on this site for the next 24 hours.` and writes a `two_factor_setup_pass_granted` [audit log](audit-log.md) line with `by` set to `0`. It grants a new pass in place of an existing one. It warns, and still stores the pass, when the requirement is off (`The two-factor requirement is off on this site: the pass is stored but nothing asks for it.`) and when the mode is `enroll` (`Mode is enroll: users without two-factor can already sign in to set it up, so the pass changes nothing.`). Unlike the user's edit screen, it also grants a pass to a user who already has a second factor that counts, with no warning. It refuses with `No user matches that ID, email address or login.` for an unknown user, and with `Give exactly one user: allow-setup <user>.` for none or several.
 
 ### wp vip-sso two-factor revoke-setup
 
