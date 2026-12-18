@@ -172,12 +172,29 @@ class TwoFactorTrustTest extends TestCase {
 		$GLOBALS['__wp_current_user_id'] = 0;
 	}
 
-	/** Enable these providers on the user, as Two Factor's profile screen does. */
+	/**
+	 * Enable these providers on the user in Two Factor 0.14.2's order: the
+	 * `update_user_metadata` filter fires before the write, so while it runs
+	 * the user's available providers are still the old list (Two Factor reads
+	 * them from this meta); the new list is what it reads after the write.
+	 * enable_provider_for_user(), disable_provider_for_user() and the profile
+	 * screen all end in one update_user_meta() call.
+	 */
 	private function enroll( array $providers ): void {
-		$GLOBALS['__two_factor']['providers'][ self::USER ] = $providers;
-
 		$this->hooks();
 		update_user_meta( self::USER, self::META, $providers );
+
+		$GLOBALS['__two_factor']['providers'][ self::USER ] = $providers;
+	}
+
+	/** Make a provider's trust row older by this many seconds (a factor enabled earlier). */
+	private function backdate_trust( string $provider, int $seconds ): void {
+		foreach ( \WPVIP\SSO\TwoFactor\trust_entries( self::USER ) as $entry ) {
+			if ( $provider === $entry['provider'] ) {
+				delete_user_meta( self::USER, '_vip_sso_2fa_trust', $entry['raw'] );
+				add_user_meta( self::USER, '_vip_sso_2fa_trust', array_merge( $entry['raw'], [ 'since' => $entry['since'] - $seconds ] ) );
+			}
+		}
 	}
 
 	/** The trust row of a provider, or null. */
@@ -368,7 +385,8 @@ class TwoFactorTrustTest extends TestCase {
 		$this->enable_on_weak_sibling( [ self::TOTP ] );
 		$this->strict( 3 );
 
-		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'vip_saml_2fa' => time(), 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		// Two Factor's own login (no `vip_saml_2fa` record) with the untrusted provider.
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
 		$this->enroll( [ self::TOTP, self::BACKUP ] );
 		$this->request_ends();
 
@@ -469,6 +487,71 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertSame( 0, required_since(), 'not required: no time' );
 	}
 
+	public function test_r4_03_entering_refuse_mode_records_the_time_and_leaving_it_clears_it(): void {
+		$this->on_site( 3, [] );
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ] );
+		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'requiring in enroll mode starts nothing' );
+
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		$at = (int) get_option( 'vip_sso_2fa_required_since', 0 );
+		$this->assertGreaterThan( 0, $at );
+
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse', 'two_factor_scope' => 'admins' ] );
+		$this->assertSame( $at, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'another change keeps it' );
+
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ] );
+		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'back to enroll clears it' );
+
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		$this->assertGreaterThan( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'and a return to refuse starts it afresh' );
+
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '', 'two_factor_unenrolled' => 'refuse' ] );
+		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'not required clears it' );
+	}
+
+	public function test_r4_03_enroll_mode_enrollments_count_after_a_switch_to_refuse(): void {
+		$this->on_site( 3, [] );
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ] );
+
+		// A user enrolls in a setup session enroll mode allowed: no site trusts the row.
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'vip_saml_2fa_setup' => time() + 3000, 'vip_saml_2fa_setup_via' => 'enroll' ] );
+		$this->enroll( [ self::TOTP ] );
+		$this->request_ends();
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+
+		$this->backdate_trust( self::TOTP, 5 );
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+
+		$this->assertSame( [ self::TOTP ], challenge_providers( $this->user() ) );
+		$this->assertSame( 'challenge', outcome_for( $this->user() ) );
+	}
+
+	public function test_r4_03_a_weaker_sibling_enrollment_after_the_switch_does_not_count(): void {
+		$this->on_site( 3, [] );
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ] );
+		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		$switched = (int) get_option( 'vip_sso_2fa_required_since', 0 );
+		$this->assertGreaterThan( 0, $switched );
+
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->request_ends();
+
+		// Back on the strict site: its recorded time is after nothing the sibling wrote.
+		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since'] = $switched;
+
+		$this->assertSame( [], challenge_providers( $this->user() ) );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+	}
+
+	public function test_r4_03_first_sight_records_a_time_only_in_refuse_mode(): void {
+		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ] );
+		$this->assertSame( 0, required_since(), 'enroll mode: no time' );
+
+		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		$this->assertGreaterThan( 0, required_since() );
+	}
+
 	public function test_network_mode_saves_record_no_turn_on_time(): void {
 		$this->use_mode( 'network' );
 		update_option( \WPVIP\SSO\OPTION_NAME, [ 'require_2fa' => '1' ] );
@@ -506,6 +589,94 @@ class TwoFactorTrustTest extends TestCase {
 		$this->strict( 4, time() - 100 );
 		$this->assertContains( self::BACKUP, challenge_providers( $this->user() ), 'no row: counts' );
 		$this->assertNotContains( self::TOTP, challenge_providers( $this->user() ), 'site 4 does not trust it' );
+	}
+
+	/**
+	 * R4-01: Two Factor's "Reset authenticator app" is a DELETE (the provider is
+	 * disabled and its key deleted) and then a setup (the provider is enabled
+	 * again), each its own update_user_meta() in Two Factor's order.
+	 */
+	private function reset_totp_in_session( array $others = [] ): void {
+		$this->enroll( $others );
+		$this->enroll( array_merge( $others, [ self::TOTP ] ) );
+	}
+
+	public function test_r4_01_resetting_totp_in_a_session_that_passed_totp_on_this_refuse_site_is_trusted_here(): void {
+		$this->strict( 3 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'vip_saml_2fa' => time(), 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		$GLOBALS['__two_factor']['providers'][ self::USER ]    = [ self::TOTP ];
+		$GLOBALS['__wp_user_meta'][ self::USER ][ self::META ] = [ self::TOTP ];
+
+		$this->reset_totp_in_session();
+		$this->assertSame( [ 3 ], $this->trust( self::TOTP )['sites'], 'the new key is trusted on the site the code was passed on' );
+		$this->request_ends();
+
+		$this->assertSame( [ self::TOTP ], challenge_providers( $this->user() ) );
+		$this->assertSame( 'challenge', outcome_for( $this->user() ), 'the user is challenged, not refused' );
+	}
+
+	public function test_r4_01_the_stand_in_order_matches_two_factor_a_reset_reads_the_old_list_in_the_filter(): void {
+		$this->strict( 3 );
+		$this->enroll( [ self::TOTP ] );
+		$seen = null;
+
+		$GLOBALS['__wp_filters']['update_user_metadata'][0][] = function ( $check ) use ( &$seen ) {
+			$seen = \Two_Factor_Core::get_available_providers_for_user( self::USER );
+
+			return $check;
+		};
+
+		update_user_meta( self::USER, self::META, [] );
+		$this->assertSame( [ self::TOTP ], array_keys( $seen ), 'the pre-write filter still sees the provider being removed' );
+	}
+
+	public function test_r4_01_the_same_reset_in_a_session_that_passed_on_a_weaker_sibling_is_not_trusted(): void {
+		$this->strict( 3 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 2, 'vip_saml_2fa' => time(), 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		$GLOBALS['__two_factor']['providers'][ self::USER ]    = [ self::TOTP ];
+		$GLOBALS['__wp_user_meta'][ self::USER ][ self::META ] = [ self::TOTP ];
+
+		$this->reset_totp_in_session();
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+		$this->request_ends();
+
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+	}
+
+	public function test_r4_01_a_session_record_with_an_excluded_provider_trusts_nothing(): void {
+		$this->strict( 3 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'vip_saml_2fa' => time(), 'two-factor-login' => time(), 'two-factor-provider' => 'Two_Factor_Email' ] );
+
+		$this->reset_totp_in_session();
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+	}
+
+	public function test_r4_01_the_r3_routes_stay_refused_with_the_real_order(): void {
+		// Route A: revalidate with an untrusted provider through Two Factor, uncheck, re-check.
+		$this->enable_on_weak_sibling( [ self::TOTP, self::BACKUP ] );
+		$this->request_ends();
+		$this->strict( 3 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		$this->enroll( [ self::BACKUP ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+		$this->request_ends();
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'], 'route A' );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+
+		// Route B: a pass from an enroll-mode sibling's setup session, then toggle on the strict site.
+		$GLOBALS['__wp_user_meta'] = [];
+		$GLOBALS['__two_factor']['providers'][ self::USER ] = [];
+		$this->enrolling( 4 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 4, 'vip_saml_2fa_setup' => time() + 3000, 'vip_saml_2fa_setup_via' => 'enroll' ] );
+		$this->enroll( [ self::TOTP ] );
+		$this->request_ends();
+		$this->strict( 3 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'vip_saml_2fa_setup' => time() + 3000, 'vip_saml_2fa_setup_via' => 'enroll' ] );
+		$this->enroll( [] );
+		$this->enroll( [ self::TOTP ] );
+		$this->request_ends();
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'], 'route B' );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
 	}
 
 	public function test_a_code_session_from_another_site_trusts_nothing_here(): void {
