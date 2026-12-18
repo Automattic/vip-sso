@@ -1,7 +1,8 @@
 <?php
 /**
- * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`, and the
- * account-binding commands `bind`, `unbind` and `bindings`.
+ * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`, the
+ * account-binding commands `bind`, `unbind` and `bindings`, and (0.17.0) the
+ * `wp vip-sso two-factor` commands (Two_Factor_CLI, src/class-two-factor-cli.php).
  *
  * Prints configuration state without ever printing secrets. Useful over
  * `vip cli` when a customer says "SSO is broken" and you need to know in
@@ -41,6 +42,7 @@ class CLI {
 		$config = $built['config'];
 		$valid  = null !== $built['settings'];
 		$error  = $built['error'];
+		$two    = Preflight\two_factor_state();
 
 		$rows = array(
 			array(
@@ -93,6 +95,24 @@ class CLI {
 			array(
 				'key'   => 'identity_binding',
 				'value' => Abilities\identity_binding_label(),
+			),
+			// The opt-in two-factor step after SAML sign-in, from the same
+			// builder the status ability reads (Preflight\two_factor_state()).
+			array(
+				'key'   => 'require_2fa',
+				'value' => $two['required'] ? 'yes' : 'no',
+			),
+			array(
+				'key'   => 'two_factor_scope',
+				'value' => $two['scope'],
+			),
+			array(
+				'key'   => 'two_factor_unenrolled',
+				'value' => $two['unenrolled'],
+			),
+			array(
+				'key'   => 'two_factor_available',
+				'value' => $two['available'] ? 'yes' : 'no',
 			),
 			// The metadata endpoint answers 503 while the kill switch is on. The row says so in place of the URL
 			// (QA-050-5): "(kill switch on)" did not say what a request to it gets.

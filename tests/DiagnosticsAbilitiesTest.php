@@ -234,6 +234,21 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertContains( $after[0][2][ $key_row ]['value'], [ 'none', 'env', 'filter', 'managed' ] );
 		array_splice( $after[0][2], $key_row, 1 );
 
+		// The four two-factor rows 0.17.0 added (tests/TwoFactorOperatorSurfaceTest.php covers their values). No state
+		// turns the requirement on. The availability row follows whether the Two Factor stand-in class is loaded yet
+		// (a single file run, a full run), so it is only checked for a value.
+		foreach ( [
+			'require_2fa'           => 'no',
+			'two_factor_scope'      => 'all',
+			'two_factor_unenrolled' => 'refuse',
+			'two_factor_available'  => null,
+		] as $key => $expected ) {
+			$at = array_search( $key, array_column( $after[0][2], 'key' ), true );
+			$this->assertNotFalse( $at, "status prints the {$key} row" );
+			null === $expected ? $this->assertContains( $after[0][2][ $at ]['value'], [ 'yes', 'no' ], $key ) : $this->assertSame( $expected, $after[0][2][ $at ]['value'], $key );
+			array_splice( $after[0][2], $at, 1 );
+		}
+
 		// Deliberate changes since 7e05ba2 in the metadata_url row: the kill
 		// switch note, and otherwise the one printed form,
 		// no trailing slash.
@@ -1048,15 +1063,15 @@ class DiagnosticsAbilitiesTest extends TestCase {
 		$this->assertIsBool( $status['two_factor_available'] );
 	}
 
+	/**
+	 * Runs whether or not the Two Factor stand-in is loaded: the ability, the
+	 * TwoFactor namespace and preflight all answer from one API list.
+	 */
 	public function test_status_two_factor_availability_follows_the_shared_api_list(): void {
-		if ( function_exists( 'WPVIP\\SSO\\TwoFactor\\available' ) ) {
-			$this->markTestSkipped( 'TwoFactor\available() answers; tests/TwoFactorPreflightTest.php pins it to the same list.' );
-		}
+		$expected = ! \WPVIP\SSO\Preflight\two_factor_api_missing();
 
-		$this->assertSame(
-			! \WPVIP\SSO\Preflight\two_factor_api_missing(),
-			\WPVIP\SSO\Abilities\status()['two_factor_available']
-		);
+		$this->assertSame( $expected, \WPVIP\SSO\TwoFactor\available() );
+		$this->assertSame( $expected, \WPVIP\SSO\Abilities\status()['two_factor_available'] );
 	}
 
 	public function test_status_two_factor_keys_come_from_the_two_factor_functions_when_loaded(): void {

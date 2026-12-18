@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.18.0)
 
-VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. The two-factor entry from the parallel 0.17.0 work merges into this section at release.
+VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. Two-factor authentication after SSO shipped in 0.17.0, below.
 
 Release size: TODO(SecUnit) fill from the release tickets (about 2,000 lines of product code, accepted as decision D18).
 
@@ -46,6 +46,78 @@ Release size: TODO(SecUnit) fill from the release tickets (about 2,000 lines of 
 
 - The 0.18.0 red-team findings, if any, are listed here at release. TODO(SecUnit)
 - Sign-out from an additional identity provider does not end that identity provider's own session.
+
+## 0.17.0 - 2026-12-17
+
+VIP SSO can now require WordPress two-factor authentication after an SSO sign-in. It is off by default and nothing changes for a site that does not turn it on. Start with MFA at your identity provider: it is the first answer, and this is a second control for what the identity provider's MFA does not cover. Read [SSO and two-factor authentication](docs/guides/two-factor.md).
+
+Release size: 7 tickets (PA-vip-sso-207 to 212, one of them docs only, and PA-vip-sso-220, the per-site factor trust that replaced a first fix for RT-P-02), a fix batch before verification and four verify fix batches. Product code: three new files (`src/two-factor.php`, `src/two-factor-setup.php`, `src/class-two-factor-cli.php`), changes to eight more under `src/`, `uninstall.php`, `vip-sso.php`, `vip-manifest.yaml`, `integration.json` and the platform class: 4,215 lines added and 75 removed against 0.16.0. Tests: 8,132 lines added and 9 removed. This is over the 5-ticket and 1,500-line guides; the fix batches past the guide were approved before they ran.
+
+**Red-team gate.** Run on `b3b6e0d` (2026-12-17), because the release adds sessions and a second-factor challenge. The promises brief was complete. The chain brief was incomplete: it and the validation pass were stopped three times by a safety classifier, so the attack-chain classes have evidence from the promises brief only. Confirmed: 0 critical, 0 high, 4 medium (RT-P-01, RT-P-02, RT-P-03, RT-P-07), 3 low (RT-P-04, RT-P-05, CH-01) and infos (CH-02, CH-03 and the RT-P-06 bundle). Every medium and low is fixed below, and so is CH-02; the rest are under Known issues. The proofs of concept were re-run in verify r2 to r5, and on the final code every attack they show is refused (verify r5; the original RT-P-02 proof still runs green because it models network mode, where nothing is tracked, so verify replayed its sequences in per-site mode, where each is refused). Network-mode cross-site delegation, where one site's sign-in is finished on another, was covered by an end-to-end test (human review Q13), not by an agent audit. An independent review (human or a8csec) of that flow and of the attack-chain classes the gate did not finish is a prerequisite for GA. Last red-team audit: `b3b6e0d`.
+
+### Added
+
+- **Opt-in WordPress two-factor after SSO sign-in.** With `VIP_SAML_REQUIRE_2FA` on (or **Two-factor after SSO** on the settings screen), no WordPress session exists until the user passes a second factor from the Two Factor plugin. The session that the SSO sign-in creates is destroyed before its cookies are sent, a challenge page asks for the code, and only a passed code creates the session, with the same single logout data. Users who have a second factor are always asked for it.
+- **Settings.** `VIP_SAML_REQUIRE_2FA` (Boolean), `VIP_SAML_2FA_SCOPE` (`all` or `admins`, default `all`) and `VIP_SAML_2FA_UNENROLLED` (`refuse` or `enroll`, default `refuse`), each also as a `WPVIP_SSO_*` VIP Dashboard environment variable and a `VIP_SSO_CONFIG` key (`require_2fa`, `two_factor_scope`, `two_factor_unenrolled`). A `vip_simple_saml_config_source` filter can turn the requirement on and supply only `all` and `refuse`, never the other direction.
+- **Users with no second factor.** By default they are refused until an administrator allows setup. A setup pass, granted from the user's edit screen or with WP-CLI, lets one user sign in once, on one site, to a one-hour setup session that can only set up a second factor. It cannot change the password or the email address and cannot create application passwords. `enroll` mode skips the pass.
+- **`wp vip-sso two-factor`** with `status`, `unenrolled`, `allow-setup` and `revoke-setup`. Read [VIP SSO WP-CLI commands](docs/guides/wp-cli.md#wp-vip-sso-two-factor).
+- **Settings screen field "Two-factor after SSO"**, with the Two Factor availability status, and a "SSO two-factor setup" row on the user edit screen.
+- **Hooks.** Filters `vip_sso_two_factor_accepted_providers`, `vip_sso_two_factor_user_in_scope` and `vip_sso_two_factor_setup_pass_hours`, and the first actions VIP SSO adds, `vip_sso_two_factor_passed` and `vip_sso_two_factor_refused`. VIP SSO also fires Two Factor's own `two_factor_user_authenticated` action when a code passes.
+- **Audit log lines** `two_factor_challenge_issued`, `two_factor_passed`, `two_factor_failed`, `two_factor_refused`, `two_factor_session_refused`, `two_factor_setup_session`, `two_factor_setup_pass_granted`, `two_factor_setup_pass_revoked`, `two_factor_setup_pass_refused`, `two_factor_setup_restricted` and `two_factor_factor_confirmed`. The `login` line has `two_factor` set to `true` after a passed code.
+- **`vip-sso/status` ability** reports `require_2fa`, `two_factor_scope`, `two_factor_unenrolled` and `two_factor_available`. The `two_factor` check of `wp vip-sso preflight` fails when the requirement is on and Two Factor is not available.
+- `uninstall.php` removes the challenge and setup pass user meta.
+- **Operator surfaces.** `wp vip-sso two-factor status --user=<user>` reports the provider types the challenge accepts for that user, filter applied. The `two_factor` preflight check lists callbacks on `wpcom_vip_two_factor_enforcement_cap` and Two Factor's provider filters, and warns in per-site mode when sibling sites hold users without a factor to a weaker rule. An unrecognized `VIP_SAML_2FA_SCOPE` or `VIP_SAML_2FA_UNENROLLED` is named in the `config_sources` warning.
+
+### Changed
+
+- With the requirement on, no session is exempt from the platform's two-factor enforcement (`wpcom_vip_use_custom_sso`), because every SSO session has passed a second factor or is a restricted setup session. With it off, nothing changes.
+- Turning the requirement on ends every current SSO session that did not pass a second factor: the next request is treated as signed out and the user signs in again. Password sessions are not affected.
+- `VIP_SAML_REQUIRE_2FA` joins the settings that a config source can only turn on, and `VIP_SAML_2FA_SCOPE` and `VIP_SAML_2FA_UNENROLLED` the ones it can only set to `all` and `refuse`. Twelve settings now read as Boolean values.
+
+### Fixed
+
+- **No 500 on application-password or out-of-scope requests (verify V-01, V-02).** The setup-session code asked WordPress who the current user is while WordPress was still working that out, which recursed until PHP ran out of memory. Found in verification before release: every application-password request failed, even with the requirement off, and so did every request of a user outside scope `admins`. The code now skips those checks while the user resolves and applies them after.
+
+### Security notes
+
+- **Provisioning happens before the challenge.** A valid response creates the account, applies role mapping and profile sync, adds the user to the site and binds the identity before the second factor is asked for. No session exists until the code passes.
+- **`enroll` mode is trust on first use.** Whoever holds the identity provider account at that moment can enroll their own authenticator. `refuse` is the default.
+- **Existing application passwords are not affected.** Force SSO, which closes application passwords, and revoke the ones that exist.
+- **A TOTP code is not phishing resistant.** A real-time proxy can relay it. Use phishing-resistant MFA at the identity provider.
+- **The Email provider does not count as a second factor**, because the code goes to a mailbox that is often the same account an attacker holds. A `vip_sso_two_factor_accepted_providers` callback can add it back.
+- **Two Factor missing refuses every SSO sign-in** while the requirement is on. Recover with `WPVIP_SSO_REQUIRE_2FA` set to `false` (a `VIP_SSO_CONFIG` key or constant is read first, so turn it off there if it sets the value), the kill switch, or `wp vip-sso two-factor allow-setup <user>` for a single user.
+- **Red-team gate findings, fixed before release.**
+  - **RT-P-01, setup session token.** A setup session's limits, and the check that a session is a two-factor session, read the session behind the cookie WordPress validated for the request, never the unvalidated logged-in cookie. A request that carried only the `SECURE_AUTH` cookie no longer gets the user's full role. A signed-in request with no validated token is restricted while its user holds a live setup session.
+  - **RT-P-07, setup session site.** A setup session is valid only on the site that started it. On a subdirectory network, where sibling sites share one sign-in cookie, a sibling refuses it (`two_factor_session_refused`, reason `setup_site`).
+  - **RT-P-02, per-site factor trust.** On a network in per-site mode, a site in `refuse` mode counts a second factor only if the site trusts it (a code was passed here with a factor the site counts when it was enabled, an administrator's setup pass allowed the session, or the user confirmed it with one code) or it was enabled before the site entered `refuse` mode with the requirement on (a switch from `enroll` to `refuse` counts everyone who enrolled in `enroll` mode). Enabling or re-enabling a factor on any site resets who trusts it, so a factor enabled on a weaker sibling cannot satisfy a strict site, and removing and re-adding one does not launder it. A user who resets their authenticator app on the `refuse` site after an SSO sign-in that passed its challenge stays trusted there (the session's own record of the code it passed decides, not the enabled list Two Factor is rewriting). A single site and network mode track nothing, so a factor set up while the option was off counts after turn-on. In a setup session an administrator allowed, the profile offers **Confirm this authenticator for this site**: one code adds the site, rate limited like the challenge, audited as `two_factor_factor_confirmed`. The `two_factor` preflight check warns when per-site mode mixes strict and weaker sites. Uninstall removes `_vip_sso_2fa_trust` and `vip_sso_2fa_required_since`.
+  - **RT-P-03 and RT-P-04, one-use token and attempt cap.** The challenge form token, and the setup page's, is spent by one atomic claim in the replay table, so of any number of parallel requests with one token exactly one goes on. A challenge judges at most five codes; the fifth failure ends it (`two_factor_refused`, reason `too_many_attempts`) and a new one needs a new SSO sign-in. The cap is VIP SSO's own counter, so Two Factor's reset of its failure count does not restart guessing. A store that cannot claim fails closed.
+  - **CH-01, challenge record delete.** With the kill switch on, a request with a wrong challenge cookie secret no longer deletes the named user's challenge record or fires `vip_sso_two_factor_refused` for them.
+  - **CH-02, RT-P-05.** The REST setup guard matches routes the way WordPress does, ignoring case. `wp vip-sso two-factor status --user` follows the accepted-providers filter, and the `two_factor` preflight check lists callbacks on `wpcom_vip_two_factor_enforcement_cap` and Two Factor's provider filters.
+
+### Performance
+
+- With the requirement off and on, `/wp-admin/` runs the same number of queries (51 and 51 in verify r1): the session check reads what WordPress already loaded and adds none. With it on, a sign-in response (`POST /sso/verify`) runs 32 queries instead of 29 (the session destroy, the challenge record write and its read-back), and the challenge page adds two requests: 19 queries to show it and 32 to pass it.
+
+### Tests
+
+- **Unit.** 5,975 tests, 0 failures, 5 skipped, on the release head in the default order and with seed 5517 (verify r5 and the release step). New files: `TwoFactorTest`, `TwoFactorTrustTest`, `TwoFactorSetupTest`, `TwoFactorOperatorSurfaceTest`, `TwoFactorUnavailableTest`, `AdminTwoFactorFieldTest` and `AdminTwoFactorSaveTest`; `UninstallTest` and `PreflightTest` gain cases.
+- **End to end.** The full Keycloak suite at verify r2 (`e241a8a`): 495 tests, 490 passed, 1 failed on a spec assertion (R2-03, fixed) and 4 serial cases after it did not run. The seven two-factor specs on the final code (verify r5, `cd9359b`): 34 of 34, the multisite spec run alone first. The source has not changed since; the release head adds tests and docs only.
+- **Okta.** A throwaway spec passed the challenge through a live Okta tenant, with a deep link and SP-initiated single logout (verify r1). The IdP-initiated logout case was not run against Okta (the Okta suite has no trigger for it); the Keycloak cases pass.
+- **Verify.** Five rounds. r1 failed on two highs (V-01, V-02, fixed above) and test debt; r2 on R2-01 to R2-04; r3 on a roll-out lockout that led to the per-site trust redesign; r4 on R4-01 to R4-03; r5 on one test assertion, fixed on the release head.
+- **WPScan.** The exposure scan and the dependency audit found nothing. The vulnerability lookup was not run (no API token in the verify seat). No dependency changed in this release.
+
+### Known issues
+
+- **The red-team chain brief is incomplete** (see the gate above). An independent review of network-mode cross-site delegation and the unfinished chain classes is a GA prerequisite.
+- **Per-site mode with config-sourced settings.** For a requirement set by a constant, `VIP_SSO_CONFIG` or an environment variable, the time a site entered `refuse` mode is recorded the first time the site is seen in that state, so a factor enabled on a weaker sibling before that first read counts (verify R4-04). A source that moves a site off `refuse` is noticed only at the next settings screen save, so users who enroll in between are refused once it returns to `refuse` (verify R5-03). Save the settings screen after each such change, or allow setup for those users.
+- **A reset in a Two Factor-only session.** A user who resets their authenticator app in a session that signed in through Two Factor's own login, not SSO, ends with a factor a `refuse` site in per-site mode does not trust. Allow setup and have them confirm it. Fails closed.
+- **In a setup session after a Two Factor revalidation with a factor the site does not trust,** a factor the user then enables is trusted nowhere (verify R4-06). Allow setup again and confirm it.
+- **A right code just after a wrong one** on the confirm form is refused by Two Factor's rate limit and uses one of the five attempts (verify R4-05).
+- **The attempt cap is per challenge.** A new SSO sign-in starts a new challenge with five more attempts, paced by Two Factor's per-user backoff. A cap across challenges is a follow-up.
+- **The setup session's capability filter runs on every capability check** of a request (verify R2-05). No measured cost; noted for a later release.
+- **Red-team infos, not acted on:** a site callback on `wpcom_vip_use_custom_sso` that answers first keeps the platform exemption with the requirement on, and preflight warns about it (CH-03); VIP's SMS provider counts as a factor and sends a code on each load of the challenge page (RT-P-06); the refusal text tells someone who holds the identity provider account whether the user has a factor (RT-P-06); Two Factor's availability is checked with `method_exists` at sign-in and `is_callable` in preflight, which can disagree (RT-P-06).
+- **Cosmetic:** the "Setup allowed" notice shows on any admin page whose address carries `vip_sso_2fa_setup=granted`; the setup notice can say "about 1 minute" on the fail-closed path; a request to `/sso/two_factor` while the kill switch is on is logged with action `two_factor`.
+- **Unchanged from 0.16.0:** Microsoft Entra ID is untested against a live tenant, Keycloak needs an email mapper, and Google Workspace sends no group attribute.
 
 ## 0.16.0 - 2026-12-16
 

@@ -576,6 +576,7 @@ class IdentityIdpScopeTest extends TestCase {
 		// The victim's own browser, carrying a session that recorded this NameID.
 		$GLOBALS['__wp_current_user_id']  = 7;
 		$GLOBALS['__wp_session_token']    = 'tok-a';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok-a'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][7]['tok-a'] = [ 'vip_saml' => true, 'vip_saml_name_id' => self::VICTIM, 'vip_saml_name_id_format' => self::EMAIL_FORMAT ];
 		$xml = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" Version="2.0" IssueInstant="2026-01-01T00:00:00Z"><saml:Issuer>' . self::IDP_B . '</saml:Issuer><saml:NameID Format="' . self::EMAIL_FORMAT . '">' . self::VICTIM . '</saml:NameID></samlp:LogoutRequest>';
 
@@ -648,6 +649,7 @@ class IdentityIdpScopeTest extends TestCase {
 		// The Super Admin's own browser, on a password session.
 		$GLOBALS['__wp_current_user_id'] = 9;
 		$GLOBALS['__wp_session_token']   = 'pw';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['pw'] = true; // The cookie core validated for this request (RT-P-01).
 		$xml                             = self::redirect_logout_xml( self::IDP_B, self::PW_ADMIN );
 
 		$log = self::audit_log_of( function () use ( $xml ) {
@@ -665,6 +667,7 @@ class IdentityIdpScopeTest extends TestCase {
 		$GLOBALS['__wp_current_blog']    = 2;
 		$GLOBALS['__wp_current_user_id'] = 9;
 		$GLOBALS['__wp_session_token']   = 'saml-2';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['saml-2'] = true; // The cookie core validated for this request (RT-P-01).
 		$xml                             = self::redirect_logout_xml( self::IDP_B, self::PW_ADMIN );
 
 		self::audit_log_of( function () use ( $xml ) {

@@ -64,12 +64,12 @@ The site serves its SSO endpoints under the `/sso/` path: `/sso/login/`, `/sso/v
 - [Kill switch](kill-switch.md): Turn off SSO from outside WordPress.
 - [Configure VIP SSO from the VIP Dashboard](vip-dashboard.md): Turn VIP SSO on and set it up from the VIP Dashboard, with nothing committed to the repository.
 - [Configuration reference](configuration-reference.md): Every configuration constant, the `VIP_SSO_CONFIG` array, and the order in which settings are applied.
-- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso idp list`, `wp vip-sso install-tables`, `wp vip-sso sp-key`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
+- [VIP SSO WP-CLI commands](wp-cli.md): `wp vip-sso status`, `wp vip-sso preflight`, `wp vip-sso idp list`, `wp vip-sso install-tables`, `wp vip-sso sp-key`, and `wp vip-sso two-factor`, and `wp vip-sso bind`, `unbind`, and `bindings` for account binding.
 - [VIP SSO status ability](status-ability.md): The read-only `vip-sso/status` ability.
 - [VIP SSO preflight ability](preflight-ability.md): The read-only `vip-sso/preflight` ability, the readiness checks of `wp vip-sso preflight` for agents.
 - [Style the SSO login button](login-button.md): Classes and filters for the button on the login screen.
 - [VIP SSO audit log and Tracks events](audit-log.md): The log lines and events the plugin records.
-- [SSO and two-factor authentication](two-factor.md): How VIP SSO works with the VIP Platform's two-factor authentication enforcement.
+- [SSO and two-factor authentication](two-factor.md): Start with your identity provider's MFA, the optional WordPress two-factor step after SSO sign-in (since 0.17.0), recovery from a lockout, and how VIP SSO works with the VIP Platform's two-factor enforcement.
 - [Troubleshoot VIP SSO](troubleshooting.md): Recovery from a lockout and fixes for common configuration errors.
 
 ## Guides for developers

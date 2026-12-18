@@ -7,7 +7,11 @@
  * (REQUIRED_API_METHODS), pinned against the real file by the e2e contract
  * spec. State lives in $GLOBALS['__two_factor']:
  *
- * - `providers`: user ID => list of provider keys the user has available;
+ * - `providers`: user ID => list of provider keys the user has available.
+ *   Real Two Factor 0.14.2 reads this from the `_two_factor_enabled_providers`
+ *   meta, and every enable, disable and reset ends in one update_user_meta():
+ *   the `update_user_metadata` filter fires before the write, so a test sets
+ *   this list AFTER its update_user_meta() call, never before (R4-01);
  * - `codes`: provider key => the code that passes;
  * - `rate_limited`: user IDs process_provider() answers "too fast" for;
  * - `processed`: every process_provider() call, as array( key, user ID, is_post ).
@@ -137,7 +141,32 @@ if ( ! function_exists( 'wp_validate_redirect' ) ) {
 }
 
 if ( ! function_exists( 'user_can' ) ) {
-	function user_can( $user, $capability ) {
+	function user_can( $user, $capability, ...$args ) {
+		// A test arms __wp_core_caps_pipeline to run core's order: map_meta_cap, then user_has_cap (WP_User::has_cap()).
+		if ( is_object( $user ) && ! empty( $GLOBALS['__wp_core_caps_pipeline'] ) ) {
+			$caps = (array) apply_filters( 'map_meta_cap', [ $capability ], $capability, (int) $user->ID, $args );
+
+			if ( in_array( 'do_not_allow', $caps, true ) ) {
+				return false;
+			}
+
+			$all = [];
+
+			foreach ( $caps as $name ) {
+				$all[ $name ] = $user->has_cap( $name );
+			}
+
+			$all = (array) apply_filters( 'user_has_cap', $all, $caps, array_merge( [ $capability, (int) $user->ID ], $args ), $user );
+
+			foreach ( $caps as $name ) {
+				if ( empty( $all[ $name ] ) ) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
 		return is_object( $user ) && $user->has_cap( $capability );
 	}
 }

@@ -79,6 +79,10 @@ class TwoFactorTest extends TestCase {
 			'processed'    => [],
 		];
 
+		if ( isset( $GLOBALS['wpdb'] ) && method_exists( $GLOBALS['wpdb'], 'reset' ) ) {
+			$GLOBALS['wpdb']->reset(); // The challenge spends claims in the replay table; start each test with none.
+		}
+
 		$this->log_file     = (string) tempnam( sys_get_temp_dir(), 'vip-sso-2fa' );
 		$this->previous_log = ini_set( 'error_log', $this->log_file );
 	}
@@ -153,6 +157,10 @@ class TwoFactorTest extends TestCase {
 	}
 
 	private function post( string $code, string $token, string $provider = '' ): array {
+		// The challenge POST is its own request: the ACS's "sign-in in progress" flag
+		// does not carry over (reset-between-tests.php clears it between tests too).
+		unset( $GLOBALS['vip_simple_saml_authenticating'] );
+
 		$_SERVER['REQUEST_METHOD']  = 'POST';
 		$_POST['vip_sso_2fa_token'] = $token;
 		$_REQUEST['authcode']       = $code;
@@ -323,6 +331,12 @@ class TwoFactorTest extends TestCase {
 		$this->assertSame( PHP_INT_MAX, has_filter( 'wp_redirect', 'WPVIP\\SSO\\TwoFactor\\redirect_to_challenge' ) );
 		$this->assertSame( 10, has_filter( 'login_form_vip_sso_2fa', 'WPVIP\\SSO\\TwoFactor\\handle_challenge' ) );
 		$this->assertSame( 10, has_filter( 'attach_session_information', 'WPVIP\\SSO\\Security\\attach_saml_session_flag' ) );
+		$this->assertSame( 10, has_filter( 'update_user_metadata', 'WPVIP\\SSO\\TwoFactor\\note_enrollment' ), 'enrollment provenance (RT-P-02)' );
+		$this->assertSame( 10, has_filter( 'add_user_metadata', 'WPVIP\\SSO\\TwoFactor\\note_enrollment' ) );
+		$this->assertSame( 10, has_filter( 'add_option_vip_simple_saml_settings', 'WPVIP\\SSO\\TwoFactor\\note_settings_added' ), 'turn-on time (PA-vip-sso-220)' );
+		$this->assertSame( 10, has_filter( 'update_option_vip_simple_saml_settings', 'WPVIP\\SSO\\TwoFactor\\note_settings_updated' ) );
+		$this->assertSame( 20, has_filter( 'show_user_profile', 'WPVIP\\SSO\\TwoFactorSetup\\render_confirm_forms' ) );
+		$this->assertSame( 10, has_filter( 'admin_post_vip_sso_2fa_confirm', 'WPVIP\\SSO\\TwoFactorSetup\\handle_confirm_post' ) );
 	}
 
 	// --- the outcome table (3.5) ------------------------------------------------
@@ -838,6 +852,196 @@ class TwoFactorTest extends TestCase {
 		$GLOBALS['__wp_current_blog'] = 1;
 		\WPVIP\SSO\Security\end_logout_sessions( $GLOBALS['__wp_users']['u10@example.test'], '' );
 		$this->assertSame( '', $this->record() );
+	}
+
+	// --- the form token and the attempt cap (RT-P-03, RT-P-04) -------------------------------
+
+	/** How many codes Two Factor was asked to judge (POST calls to process_provider()). */
+	private function judged(): int {
+		return count( array_filter( $GLOBALS['__two_factor']['processed'], fn( $call ) => true === $call[2] ) );
+	}
+
+	public function test_two_concurrent_consumes_of_one_form_token_let_exactly_one_through(): void {
+		$this->challenge();
+		$record = $this->record();
+		$user   = $GLOBALS['__wp_users']['u10@example.test'];
+
+		$first  = \WPVIP\SSO\TwoFactor\claim_form_token( $user, $record );
+		$second = \WPVIP\SSO\TwoFactor\claim_form_token( $user, $record );
+
+		$this->assertSame( \WPVIP\SSO\Store\CLAIMED, $first );
+		$this->assertSame( \WPVIP\SSO\Store\DUPLICATE, $second );
+	}
+
+	public function test_a_request_that_read_the_record_before_another_spent_the_token_is_refused(): void {
+		$token = $this->form_token( $this->challenge() );
+
+		// Request A has read the record and passed the token comparison; request B, same token, runs whole
+		// between A's comparison and A's claim.
+		$inner = null;
+		$GLOBALS['wpdb']->interleave(
+			'store:insert_replay',
+			function () use ( $token, &$inner ) {
+				$inner = $this->post( '000000', $token );
+			}
+		);
+
+		$outer = $this->post( '000000', $token );
+
+		$this->assertSame( 200, $inner['status'], 'the request that spent the token is judged' );
+		$this->assertSame( 400, $outer['status'], 'the one that lost gets the uniform page' );
+		$this->assertSame( 1, $this->judged(), 'Two Factor is asked about one code, not two' );
+		$this->assertNotSame( '', $this->record(), 'the loser does not end the winner\'s challenge' );
+	}
+
+	public function test_poc_03_a_second_post_landing_at_the_record_clear_is_refused(): void {
+		$token = $this->form_token( $this->challenge() );
+
+		// Red team 0.17.0 PoC 03: request A is suspended at its own clear of the record, request B (same token) runs.
+		$inner = null;
+		$GLOBALS['wpdb']->interleave(
+			'meta:update:_vip_sso_2fa_challenge',
+			function () use ( $token, &$inner ) {
+				$inner = $this->post( '000000', $token );
+			}
+		);
+
+		$outer = $this->post( '000000', $token );
+
+		$this->assertSame( 400, $inner['status'], 'B reaches the token check and finds it spent' );
+		$this->assertSame( 200, $outer['status'] );
+		$this->assertSame( 1, $this->judged(), 'of two requests that held one token, one code was judged' );
+	}
+
+	public function test_two_requests_with_the_right_code_and_one_token_make_one_session(): void {
+		$token = $this->form_token( $this->challenge() );
+
+		$inner = null;
+		$GLOBALS['wpdb']->interleave(
+			'store:insert_replay',
+			function () use ( $token, &$inner ) {
+				$inner = $this->post( '123456', $token );
+			}
+		);
+
+		$outer = $this->post( '123456', $token );
+
+		$this->assertArrayHasKey( 'redirect', $inner );
+		$this->assertSame( 400, $outer['status'] );
+		$this->assertCount( 1, $GLOBALS['__wp_auth_cookies_sent'], 'exactly one session' );
+	}
+
+	public function test_the_fifth_attempt_ends_the_challenge_and_a_sixth_finds_none(): void {
+		$response = $this->challenge();
+
+		for ( $i = 1; $i <= 4; $i++ ) {
+			$response = $this->post( '000000', $this->form_token( $response ) );
+
+			$this->assertSame( 200, $response['status'], "attempt {$i} is judged and the form comes back" );
+			$this->assertNotSame( '', $this->record() );
+		}
+
+		$last = $this->post( '000000', $this->form_token( $response ) );
+
+		$this->assertSame( 400, $last['status'], 'the fifth attempt ends the challenge' );
+		$this->assertSame( '', $this->record() );
+		$this->assertSame( 5, $this->judged() );
+		$this->assertMatchesRegularExpression( '/"event":"two_factor_refused".*"reason":"too_many_attempts".*"user_id":10/', $this->log_text() );
+
+		// The browser still holds the cookie and the last token; a new sign-in is the only way back.
+		$after = $this->post( '123456', $this->form_token( $response ) );
+
+		$this->assertSame( 400, $after['status'] );
+		$this->assertSame( 5, $this->judged(), 'the right code is never judged after the cap' );
+		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'] );
+	}
+
+	public function test_a_right_code_on_the_fifth_attempt_still_passes(): void {
+		$response = $this->challenge();
+
+		for ( $i = 1; $i <= 4; $i++ ) {
+			$response = $this->post( '000000', $this->form_token( $response ) );
+		}
+
+		$passed = $this->post( '123456', $this->form_token( $response ) );
+
+		$this->assertArrayHasKey( 'redirect', $passed, 'four failures leave the fifth attempt open to a right code' );
+		$this->assertCount( 1, $GLOBALS['__wp_auth_cookies_sent'] );
+	}
+
+	public function test_attempts_are_taken_atomically_five_slots_per_challenge(): void {
+		$this->challenge();
+		$user   = $GLOBALS['__wp_users']['u10@example.test'];
+		$record = $this->record();
+
+		$taken = [];
+
+		for ( $i = 0; $i < 8; $i++ ) {
+			$taken[] = \WPVIP\SSO\TwoFactor\take_attempt( $user, $record );
+		}
+
+		$this->assertSame( [ 1, 2, 3, 4, 5, 0, 0, 0 ], $taken, 'each slot is won once, then none is left' );
+
+		$other           = $record;
+		$other['secret'] = hash( 'sha256', 'another challenge' );
+
+		$this->assertSame( 1, \WPVIP\SSO\TwoFactor\take_attempt( $user, $other ), 'a new challenge starts with its own five' );
+	}
+
+	public function test_an_attempt_that_two_factor_refuses_as_too_fast_still_uses_a_slot(): void {
+		$response                                  = $this->challenge();
+		$GLOBALS['__two_factor']['rate_limited'][] = self::USER;
+
+		for ( $i = 1; $i <= 4; $i++ ) {
+			$response = $this->post( '123456', $this->form_token( $response ) );
+		}
+
+		$this->assertSame( 400, $this->post( '123456', $this->form_token( $response ) )['status'], 'parallel guesses cannot dodge the cap by being refused' );
+	}
+
+	public function test_a_store_that_cannot_claim_fails_closed_before_any_code_is_judged(): void {
+		$token = $this->form_token( $this->challenge() );
+		$GLOBALS['wpdb']->set_mode( 'table_missing' );
+
+		$response = $this->post( '123456', $token );
+
+		$this->assertSame( 403, $response['status'] );
+		$this->assertSame( 0, $this->judged() );
+		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'] );
+	}
+
+	// --- the kill switch and the cookie's user ID (CH-01) -------------------------------------
+
+	public function test_poc_v01_the_kill_switch_with_a_wrong_secret_deletes_nothing_and_names_nobody(): void {
+		$this->challenge();
+
+		$fired = [];
+		add_action(
+			'vip_sso_two_factor_refused',
+			function ( $user, $reason ) use ( &$fired ) {
+				$fired[] = ( $user ? $user->ID : 0 ) . ':' . $reason;
+			},
+			10,
+			2
+		);
+
+		$_COOKIE[ self::COOKIE ] = self::USER . '.' . str_repeat( 'A', 43 );
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+
+		$this->assertSame( 503, $this->die_code( fn() => serve_challenge() ) );
+		$this->assertIsArray( $this->record(), 'an anonymous request with a made-up secret does not void the victim\'s challenge' );
+		$this->assertSame( [ '0:kill_switch' ], $fired, 'and the action does not name the victim' );
+		$this->assertMatchesRegularExpression( '/"event":"two_factor_refused".*"reason":"kill_switch".*"user_id":0/', $this->log_text() );
+	}
+
+	public function test_the_kill_switch_with_a_cookie_for_another_site_deletes_nothing(): void {
+		$this->challenge();
+		$GLOBALS['__wp_current_blog'] = 2;
+		putenv( 'VIP_SAML_KILL_SWITCH=1' );
+
+		$this->die_code( fn() => serve_challenge() );
+
+		$this->assertIsArray( $this->record(), 'the record belongs to site 1' );
 	}
 
 	// --- the session gate (3.4) ----------------------------------------------------------------

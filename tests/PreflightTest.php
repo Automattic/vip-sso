@@ -185,6 +185,11 @@ class PreflightTest extends TestCase {
 	}
 
 	private function set_custom_sso_callbacks( array $by_priority ): void {
+		$this->set_hook_callbacks( 'wpcom_vip_use_custom_sso', $by_priority );
+	}
+
+	/** Core's registry: $wp_filter[ hook ] is a WP_Hook with public $callbacks. */
+	private function set_hook_callbacks( string $hook, array $by_priority ): void {
 		$callbacks = [];
 
 		foreach ( $by_priority as $priority => $functions ) {
@@ -193,8 +198,7 @@ class PreflightTest extends TestCase {
 			}
 		}
 
-		// Core's registry: $wp_filter[ hook ] is a WP_Hook with public $callbacks.
-		$GLOBALS['wp_filter']['wpcom_vip_use_custom_sso'] = (object) [ 'callbacks' => $callbacks ];
+		$GLOBALS['wp_filter'][ $hook ] = (object) [ 'callbacks' => $callbacks ];
 	}
 
 	/**
@@ -3338,8 +3342,9 @@ class PreflightTest extends TestCase {
 	}
 
 	public function test_two_factor_check_lists_callbacks_on_the_step_filters(): void {
-		add_filter( 'vip_sso_two_factor_user_in_scope', '__return_true', 12 );
-		add_filter( 'vip_sso_two_factor_accepted_providers', '__return_empty_array' );
+		// check_two_factor() reads core's registry ($GLOBALS['wp_filter']), which the shim's add_filter() does not fill.
+		$this->set_hook_callbacks( 'vip_sso_two_factor_user_in_scope', [ 12 => [ '__return_true' ] ] );
+		$this->set_hook_callbacks( 'vip_sso_two_factor_accepted_providers', [ 10 => [ '__return_empty_array' ] ] );
 
 		$check = $this->check( run(), 'two_factor' );
 
@@ -3354,7 +3359,7 @@ class PreflightTest extends TestCase {
 		}
 
 		if ( ! \WPVIP\SSO\Preflight\two_factor_api_missing() ) {
-			$this->markTestSkipped( 'A Two Factor shim is loaded; the fail path is covered with it removed in TwoFactorPreflightTest.' );
+			$this->markTestSkipped( 'A Two Factor shim is loaded; the fail path runs where no shim is loaded (TwoFactorUnavailableTest covers the unavailable state in its own process).' );
 		}
 
 		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [ 'require_2fa' => true ];

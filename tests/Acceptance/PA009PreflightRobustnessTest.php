@@ -803,6 +803,31 @@ class PA009PreflightRobustnessTest extends TestCase {
 			unset( $report['checks'][ $index ]['detail']['idp_profile'] );
 		}
 
+		// 0.17.0 added the two_factor check's requirement keys (require_2fa, scope,
+		// unenrolled, two_factor_api, missing_api, site_filters). The golden stays
+		// in the 7e05ba2 form: the new keys are asserted, then taken out. The two
+		// Two Factor API keys follow whether another test file has loaded the
+		// stand-in class yet (a single file run, a full run), so they are only
+		// checked to be present.
+		$index = array_search( 'two_factor', array_column( $report['checks'], 'id' ), true );
+		if ( false !== $index ) {
+			$detail = $report['checks'][ $index ]['detail'];
+			$this->assertFalse( $detail['require_2fa'] );
+			$this->assertSame( 'all', $detail['scope'] );
+			$this->assertSame( 'refuse', $detail['unenrolled'] );
+			$this->assertArrayHasKey( 'two_factor_api', $detail );
+			$this->assertArrayHasKey( 'missing_api', $detail );
+			$this->assertSame( [], $detail['site_filters'] );
+			unset(
+				$report['checks'][ $index ]['detail']['require_2fa'],
+				$report['checks'][ $index ]['detail']['scope'],
+				$report['checks'][ $index ]['detail']['unenrolled'],
+				$report['checks'][ $index ]['detail']['two_factor_api'],
+				$report['checks'][ $index ]['detail']['missing_api'],
+				$report['checks'][ $index ]['detail']['site_filters']
+			);
+		}
+
 		return [
 			'json'  => json_encode( $report, JSON_UNESCAPED_SLASHES ),
 			'table' => json_encode( table_rows( $report ), JSON_UNESCAPED_SLASHES ),

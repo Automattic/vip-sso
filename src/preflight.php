@@ -81,6 +81,7 @@ use function WPVIP\SSO\dashboard_env_var;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
 use function WPVIP\SSO\env_flag;
+use function WPVIP\SSO\parse_flag;
 use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\ignored_boolean_settings;
 use function WPVIP\SSO\env_var_name;
@@ -101,7 +102,9 @@ use const WPVIP\SSO\Idps\OPTION as IDPS_OPTION;
 use const WPVIP\SSO\Idps\PRIMARY as PRIMARY_IDP;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
+use const WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS;
 use const WPVIP\SSO\VERSION;
+use const WPVIP\SSO\OPTION_NAME;
 use const WPVIP\SSO\Users\ATTRIBUTES_MATCHED_OPTION;
 use const WPVIP\SSO\Users\ROLE_MAP_EMPTY;
 use const WPVIP\SSO\Users\ROLE_MAP_FLAT;
@@ -1460,6 +1463,20 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		);
 	}
 
+	// The two-factor choice settings (scope, users without a factor) take a
+	// word, not a boolean: one that is not recognized is ignored and the
+	// settings screen or the default applies. Names only (0.17.0 followup).
+	$ignored_choices = ignored_two_factor_choice_settings();
+
+	if ( $ignored_choices ) {
+		$warns[] = sprintf(
+			'%s %s not a recognized value (use all or admins for VIP_SAML_2FA_SCOPE, refuse or enroll for VIP_SAML_2FA_UNENROLLED) and %s ignored, so the value on the settings screen applies, or the default (all, refuse) if it was never saved, and a config_value_ignored audit line is written.',
+			implode( ', ', $ignored_choices ),
+			1 === count( $ignored_choices ) ? 'is' : 'are',
+			1 === count( $ignored_choices ) ? 'is' : 'are'
+		);
+	}
+
 	// A network moved from WP Simple SAML activated per site keeps its
 	// settings in each site's options, and network mode reads the network's.
 	//Nothing built, nothing supplied in code or a path,
@@ -1488,8 +1505,8 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		$detail['refused_source'] = $refused;
 	}
 
-	if ( $ignored_booleans ) {
-		$detail['ignored_values'] = $ignored_booleans;
+	if ( $ignored_booleans || $ignored_choices ) {
+		$detail['ignored_values'] = array_merge( $ignored_booleans, $ignored_choices );
 	}
 
 	if ( $legacy ) {
@@ -3542,8 +3559,130 @@ function check_vip_support() {
 const TWO_FACTOR_CLASS = 'Two_Factor_Core';
 
 
-/** Filters of the two-factor step that site code can use to change who is challenged; the check lists their callbacks. */
-const TWO_FACTOR_SITE_FILTERS = array( 'vip_sso_two_factor_accepted_providers', 'vip_sso_two_factor_user_in_scope' );
+/**
+ * Filters that site code can use to change who is challenged or which factors
+ * count; the check lists their callbacks. Ours, the platform's enforcement
+ * capability (which decides who the `admins` scope covers), and Two Factor's own
+ * provider filters (Two Factor 0.14.2: two_factor_providers adds or removes a
+ * provider type, two_factor_providers_for_user and
+ * two_factor_enabled_providers_for_user change what one user has).
+ */
+const TWO_FACTOR_SITE_FILTERS = array(
+	'vip_sso_two_factor_accepted_providers',
+	'vip_sso_two_factor_user_in_scope',
+	'wpcom_vip_two_factor_enforcement_cap',
+	'two_factor_providers',
+	'two_factor_providers_for_user',
+	'two_factor_enabled_providers_for_user',
+);
+
+/** Most sibling sites the per-site split check reads, in site ID order; one switch to each, so at most this many switches (twice that in switch_blog events). */
+const TWO_FACTOR_SIBLING_SITES_EXAMINED = 10;
+
+/** The two-factor settings that take one of a fixed list of words: name => recognized values. */
+const TWO_FACTOR_CHOICE_SETTINGS = array(
+	'VIP_SAML_2FA_SCOPE'      => array( 'all', 'admins' ),
+	'VIP_SAML_2FA_UNENROLLED' => array( 'refuse', 'enroll' ),
+);
+
+/**
+ * The two-factor choice settings (scope, users without a factor) set to a
+ * value that is not one of their words, which TwoFactor\enum_setting()
+ * ignores. Names only; writes no audit line. For preflight.
+ *
+ * @return string[]
+ */
+function ignored_two_factor_choice_settings() {
+	$ignored = array();
+
+	foreach ( TWO_FACTOR_CHOICE_SETTINGS as $name => $allowed ) {
+		$raw = env( $name );
+
+		if ( null === $raw ) {
+			continue;
+		}
+
+		$value = is_scalar( $raw ) ? strtolower( trim( (string) $raw ) ) : '';
+
+		if ( ! in_array( $value, $allowed, true ) ) {
+			$ignored[] = $name;
+		}
+	}
+
+	return $ignored;
+}
+
+/**
+ * Sibling sites that do not hold users without a factor to the same rule as
+ * this site, on a multisite in per-site mode (red team 0.17.0 RT-P-02).
+ *
+ * Two Factor keeps a user's factors in network-wide user meta, so a factor
+ * enrolled on a site that requires nothing (or lets people enroll at sign-in)
+ * is held on every site. Only a site that is in refuse mode needs a look, so
+ * nothing is read unless this site requires two-factor in refuse mode and
+ * its settings can differ from its siblings': network mode has one setting,
+ * and a requirement and a mode both pinned by a constant, VIP_SSO_CONFIG or an
+ * environment variable are the same on every site.
+ *
+ * Bounded: one page of at most TWO_FACTOR_SIBLING_SITES_EXAMINED sibling IDs
+ * and one get_blog_option() (one switch, one restore) per sibling. A run that
+ * is not this site in refuse mode on a per-site network makes no switch.
+ *
+ * @param array $state two_factor_state().
+ * @return array{examined: int, weak: int[]}|null Null when there is nothing to compare.
+ */
+function two_factor_sibling_split( array $state ) {
+	if ( ! is_multisite() || is_network_mode() || ! $state['required'] || 'refuse' !== $state['unenrolled'] || ! function_exists( 'get_sites' ) ) {
+		return null;
+	}
+
+	$pinned_required = null !== env_flag( 'VIP_SAML_REQUIRE_2FA', false );
+	$pinned_mode     = null !== env( 'VIP_SAML_2FA_UNENROLLED' ) && ! in_array( 'VIP_SAML_2FA_UNENROLLED', ignored_two_factor_choice_settings(), true );
+
+	if ( $pinned_required && $pinned_mode ) {
+		return null;
+	}
+
+	$current = (int) get_current_blog_id();
+	$ids     = (array) get_sites(
+		array(
+			'fields'  => 'ids',
+			'number'  => TWO_FACTOR_SIBLING_SITES_EXAMINED + 1,
+			'orderby' => 'id',
+			'order'   => 'ASC',
+		)
+	);
+	$weak    = array();
+	$looked  = 0;
+
+	foreach ( $ids as $site_id ) {
+		$site_id = (int) $site_id;
+
+		if ( $current === $site_id ) {
+			continue;
+		}
+
+		if ( $looked >= TWO_FACTOR_SIBLING_SITES_EXAMINED ) {
+			break;
+		}
+
+		++$looked;
+
+		$stored   = get_blog_option( $site_id, OPTION_NAME, array() );
+		$stored   = is_array( $stored ) ? $stored : array();
+		$required = $pinned_required ? true : ( true === parse_flag( $stored['require_2fa'] ?? false ) );
+		$mode     = $pinned_mode ? $state['unenrolled'] : ( 'enroll' === strtolower( trim( (string) ( is_scalar( $stored['two_factor_unenrolled'] ?? null ) ? $stored['two_factor_unenrolled'] : '' ) ) ) ? 'enroll' : 'refuse' );
+
+		if ( ! $required || 'enroll' === $mode ) {
+			$weak[] = $site_id;
+		}
+	}
+
+	return array(
+		'examined' => $looked,
+		'weak'     => $weak,
+	);
+}
 
 /**
  * What Two Factor lacks: the class name when it is absent, else each missing
@@ -3559,7 +3698,7 @@ function two_factor_api_missing() {
 	$missing = array();
 
 	// One list with TwoFactor\available(); read at call time (autoload order loads this file first).
-	foreach ( \WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS as $method ) {
+	foreach ( REQUIRED_API_METHODS as $method ) {
 		if ( ! is_callable( array( TWO_FACTOR_CLASS, $method ) ) ) {
 			$missing[] = TWO_FACTOR_CLASS . '::' . $method;
 		}
@@ -3589,6 +3728,30 @@ function two_factor_state() {
 		'available'  => function_exists( $ns . 'available' ) ? (bool) call_user_func( $ns . 'available' ) : ! $missing,
 		'missing'    => $missing,
 	);
+}
+
+/**
+ * The recovery steps for a site whose two-factor requirement refuses every
+ * sign-in. The kill switch always works. The environment variable works only
+ * when the requirement does not come from a VIP_SSO_CONFIG key or a
+ * VIP_SAML_REQUIRE_2FA constant, because env() reads those first.
+ *
+ * @return string
+ */
+function two_factor_recovery_text() {
+	$source = env_source( 'VIP_SAML_REQUIRE_2FA' );
+
+	$kill = 'turn on the kill switch (WPVIP_SSO_KILL_SWITCH set to true in the VIP Dashboard), which always works.';
+
+	if ( null !== $source && ( 0 === strpos( $source, 'VIP_SSO_CONFIG[' ) || defined( 'VIP_SAML_REQUIRE_2FA' ) ) ) {
+		return sprintf(
+			'turn it off in %s, which decides the setting (the WPVIP_SSO_REQUIRE_2FA environment variable cannot override it), or %s',
+			$source,
+			$kill
+		);
+	}
+
+	return 'set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard, or ' . $kill;
 }
 
 /**
@@ -3649,8 +3812,9 @@ function check_two_factor() {
 			'two_factor',
 			'fail',
 			sprintf(
-				'WordPress two-factor is required after SSO sign-in, but Two Factor is not available%s, so every SSO sign-in is refused. Restore Two Factor, or set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard.',
-				$state['missing'] ? ' (missing: ' . implode( ', ', $state['missing'] ) . ')' : ''
+				'WordPress two-factor is required after SSO sign-in, but Two Factor is not available%s, so every SSO sign-in is refused. Restore Two Factor, or %s',
+				$state['missing'] ? ' (missing: ' . implode( ', ', $state['missing'] ) . ')' : '',
+				two_factor_recovery_text()
 			),
 			$detail
 		);
@@ -3660,12 +3824,36 @@ function check_two_factor() {
 		? sprintf( ' WordPress two-factor is required after SSO sign-in (scope %s, users without a factor: %s).', $state['scope'], $state['unenrolled'] )
 		: '';
 
+	// Per-site mode: factors are network-wide, so a sibling that requires
+	// nothing (or lets people enroll at sign-in) can mint a factor that this
+	// site in refuse mode would then count.
+	$split = two_factor_sibling_split( $state );
+
+	if ( $split && $split['weak'] ) {
+		$detail['sibling_sites_examined'] = $split['examined'];
+		$detail['sibling_sites_weaker']   = $split['weak'];
+
+		$one = 1 === count( $split['weak'] );
+
+		$suffix .= sprintf(
+			' This network is in per-site mode and %s %s (of %d other site(s) examined) %s two-factor off or let users without a factor sign in to set one up. A second factor belongs to the user on every site of the network, so one enrolled there is held here too. Refuse mode stays strict on this site: it counts a factor only if it was set up before this site required two-factor, or this site trusts it (the user passed a code here when adding it, or confirmed it here with one code after an administrator allowed setup). A user whose factor was set up on such a site later is held to that rule here and needs a setup pass. Require two-factor in refuse mode on every site, or use network mode, so the sites agree.',
+			$one ? 'site' : 'sites',
+			implode( ', ', $split['weak'] ),
+			$split['examined'],
+			$one ? 'has' : 'have'
+		);
+	}
+
 	if ( $others ) {
 		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ) . $suffix, $detail );
 	}
 
 	if ( ! $found ) {
 		return check( 'two_factor', 'warn', 'The callback that limits the platform two-factor exemption to SSO sessions is not attached.' . $suffix, $detail );
+	}
+
+	if ( $split && $split['weak'] ) {
+		return check( 'two_factor', 'warn', 'The platform two-factor exemption applies to SSO sessions only.' . $suffix, $detail );
 	}
 
 	return check( 'two_factor', 'pass', 'The platform two-factor exemption applies to SSO sessions only.' . $suffix, $detail );

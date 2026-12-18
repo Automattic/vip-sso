@@ -141,8 +141,15 @@ class IntegrationContractTest extends TestCase {
 
 		preg_match_all( '/@subcommand ([a-z0-9-]+)/', (string) file_get_contents( $root . '/src/class-cli.php' ), $commands );
 		$this->assertNotEmpty( $commands[1], 'found the subcommands' );
+		// Two_Factor_CLI (`wp vip-sso two-factor <command>`) names its commands by method; the hyphenated @subcommand tags on allow_setup and revoke_setup match the method names.
+		preg_match_all( '/public function ([a-z_]+)\(/', (string) file_get_contents( $root . '/src/class-two-factor-cli.php' ), $two_factor );
+		$this->assertNotEmpty( $two_factor[1], 'found the two-factor subcommands' );
+
 		$this->assertSame(
-			array_map( fn( $c ) => 'wp vip-sso ' . $c, $commands[1] ),
+			array_merge(
+				array_map( fn( $c ) => 'wp vip-sso ' . $c, $commands[1] ),
+				array_map( fn( $c ) => 'wp vip-sso two-factor ' . str_replace( '_', '-', $c ), $two_factor[1] )
+			),
 			$manifest['wp_cli']
 		);
 	}

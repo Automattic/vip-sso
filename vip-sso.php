@@ -2,7 +2,7 @@
 /**
  * Plugin Name: VIP SSO
  * Description: WordPress VIP integration layer for Human Made's WP Simple SAML. All configuration via environment variables or constants; zero modifications to the upstream plugin.
- * Version: 0.16.0
+ * Version: 0.17.0
  * Author: WordPress VIP
  * License: GPL-3.0-or-later
  * Requires PHP: 8.2
@@ -16,7 +16,7 @@
 
 namespace WPVIP\SSO;
 
-const VERSION    = '0.16.0';
+const VERSION    = '0.17.0';
 const PLUGIN_DIR = __DIR__;
 
 // Detection constant for the Integrations Center: the platform-side
@@ -55,6 +55,7 @@ require_once __DIR__ . '/src/sp-key.php';
 require_once __DIR__ . '/src/sp-signing-key.php';
 require_once __DIR__ . '/src/security.php';
 require_once __DIR__ . '/src/two-factor.php';
+require_once __DIR__ . '/src/two-factor-setup.php';
 require_once __DIR__ . '/src/sign-in-binding.php';
 require_once __DIR__ . '/src/audience-binding.php';
 require_once __DIR__ . '/src/covering-signature.php';
@@ -78,9 +79,11 @@ require_once __DIR__ . '/src/jetpack.php';
 
 if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	require_once __DIR__ . '/src/class-cli.php';
+	require_once __DIR__ . '/src/class-two-factor-cli.php';
 	\WP_CLI::add_command( 'vip-sso', __NAMESPACE__ . '\\CLI' );
 	require_once __DIR__ . '/src/class-cli-idp.php';
 	\WP_CLI::add_command( 'vip-sso idp', __NAMESPACE__ . '\\CLI_Idp' );
+	\WP_CLI::add_command( 'vip-sso two-factor', __NAMESPACE__ . '\\Two_Factor_CLI' );
 }
 
 // Creates the replay and NameID claim tables (src/store.php). Not enough on

@@ -9,7 +9,8 @@ VIP SSO adds a small set of WordPress filters and one action for developers, and
 ## Limitations
 
 - Most settings need no code. Use the [settings screen](settings.md), the [configuration constants](configuration-reference.md), or `VIP_SSO_CONFIG` first, and a hook only for what they do not cover. A constant, `VIP_SSO_CONFIG` key, or environment variable is applied by VIP SSO itself, so it is easier to review than a hook. Pinning a value makes VIP SSO read it before the settings screen and before a `vip_simple_saml_config_source` filter. It does not stop code that runs later from filtering the result: for example, a `wpsimplesaml_force` callback above priority 20, a `wpsimplesaml_config` callback above priority 20, and a `vip_simple_saml_settings` callback can still change what VIP SSO uses. Each filter below says what it can change.
-- VIP SSO adds filters, and since 0.18.0 one action: [`vip_sso_idp_choice_needed`](#vip_sso_idp_choice_needed). It is a notification that lets the chooser page take a sign-in start, and it changes no decision.
+- VIP SSO adds filters, and three actions: [`vip_sso_two_factor_passed`](#vip_sso_two_factor_passed) and [`vip_sso_two_factor_refused`](#vip_sso_two_factor_refused) since 0.17.0, for the optional two-factor step after SSO sign-in, and [`vip_sso_idp_choice_needed`](#vip_sso_idp_choice_needed) since 0.18.0, a notification that lets the chooser page take a sign-in start and changes no decision.
+- VIP SSO adds filters, and since 0.17.0 two actions, [`vip_sso_two_factor_passed`](#vip_sso_two_factor_passed) and [`vip_sso_two_factor_refused`](#vip_sso_two_factor_refused), for the optional two-factor step after SSO sign-in.
 - Register every hook on this page from a client-mu-plugin or a plugin, not from a theme. Some of them are read before themes load. For example, Jetpack checks the signature of a request at `plugins_loaded` priority 2, and a callback that a theme adds on `after_setup_theme` or later is too late for it. The page for [forced SSO](force-sso.md#jetpack-connection-requests) describes the same rule.
 - The [kill switch](kill-switch.md) refuses every `/sso/` request before any of the sign-in hooks run, so none of them can bring SSO back while it is on.
 - This page covers the hooks of WP Simple SAML version 0.5.5, the version VIP SSO bundles. The WP Simple SAML [Hooks wiki](https://github.com/humanmade/wp-simple-saml/wiki/Hooks) can describe other versions.
@@ -35,6 +36,11 @@ VIP SSO adds a small set of WordPress filters and one action for developers, and
 | [`vip_sso_offered_idps`](#vip_sso_offered_idps) | Remove identity providers from the ones a site offers (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#which-idps-a-site-offers) |
 | [`vip_sso_sign_in_idp`](#vip_sso_sign_in_idp) | Choose the identity provider for a sign-in start that names none (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#the-vip_sso_sign_in_idp-filter) |
 | [`vip_sso_idp_choice_needed`](#vip_sso_idp_choice_needed) | Action: a sign-in start named no identity provider and nothing chose one (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#the-login-screen-and-the-chooser) |
+| [`vip_sso_two_factor_accepted_providers`](#vip_sso_two_factor_accepted_providers) | Change which Two Factor providers count as a second factor after SSO sign-in. | [SSO and two-factor authentication](two-factor.md#which-second-factors-count) |
+| [`vip_sso_two_factor_user_in_scope`](#vip_sso_two_factor_user_in_scope) | Change which users who have no second factor must have one to sign in. | [SSO and two-factor authentication](two-factor.md#who-is-asked-for-a-code) |
+| [`vip_sso_two_factor_setup_pass_hours`](#vip_sso_two_factor_setup_pass_hours) | Change how long a setup pass lasts. | [SSO and two-factor authentication](two-factor.md#allow-setup-for-one-user) |
+| [`vip_sso_two_factor_passed`](#vip_sso_two_factor_passed) | Action: a user passed the second factor after SSO sign-in. | [SSO and two-factor authentication](two-factor.md#how-it-works) |
+| [`vip_sso_two_factor_refused`](#vip_sso_two_factor_refused) | Action: the two-factor requirement refused or ended a sign-in. | [Audit log](audit-log.md#audit-events) |
 
 ### vip_simple_saml_settings
 
@@ -352,6 +358,63 @@ apply_filters( 'vip_sso_reuse_sign_in_start', bool $reuse ): bool
 - **When it runs:** at each sign-in start while `VIP_SAML_REJECT_UNSOLICITED` is on, from a browser that has a sign-in request outstanding.
 - **Example:** `add_filter( 'vip_sso_reuse_sign_in_start', '__return_true' );` for an identity provider you know accepts a repeated request ID. Leave it off for an identity provider with a replay cache, such as Shibboleth IdP, which shows "message replay" or "stale request" when a second click sends the same request again.
 - **Security notes:** `false`, the default, gives the 0.13.0 behavior: every start makes a new request, which replaces the browser's record, so the newer start wins and a response to the older one is refused. The start budgets apply either way, and a start that another site caused still gets the "Sign-in already in progress" page.
+
+### vip_sso_two_factor_accepted_providers
+
+```php
+apply_filters( 'vip_sso_two_factor_accepted_providers', string[] $keys, WP_User $user ): string[]
+```
+
+- **Default:** the keys of the Two Factor providers that are available for the user, less `Two_Factor_Email` and `Two_Factor_Dummy`.
+- **When it runs:** while [two-factor after SSO](two-factor.md#two-factor-after-sso) is on, each time VIP SSO decides whether a user has a second factor that counts: at the SSO sign-in, on the challenge page, and on the user's edit screen. `wp vip-sso two-factor unenrolled` runs it for each user it checks.
+- **Parameters:** `$keys` (string[]) is the default list of provider keys, the class names Two Factor uses. `$user` (`WP_User`) is the user signing in.
+- **Result:** keys that are not available for this user are dropped from what you return, so a callback can remove a provider or add one the user has, never invent one. A user left with no key counts as having no second factor, and the unenrolled rules apply.
+- **Example:** `add_filter( 'vip_sso_two_factor_accepted_providers', fn( $keys ) => array_diff( $keys, array( 'Two_Factor_Backup_Codes' ) ) );` to stop backup codes counting as a factor on their own.
+- **Security notes:** Email is left out by default because the code goes to a mailbox that is often the same account an attacker already holds. A callback that adds `Two_Factor_Email` back accepts that. Site code on this filter decides who is protected, so the `two_factor` check of `wp vip-sso preflight` lists its callbacks in `detail.site_filters`.
+
+### vip_sso_two_factor_user_in_scope
+
+```php
+apply_filters( 'vip_sso_two_factor_user_in_scope', bool $in_scope, WP_User $user ): bool
+```
+
+- **Default:** `true` for the scope `all`. For the scope `admins`, whether the user has the capability that the `wpcom_vip_two_factor_enforcement_cap` filter returns, `manage_options` by default.
+- **When it runs:** for a user with no second factor that counts, while two-factor after SSO is on: at the SSO sign-in, when the setup session starts, in `wp vip-sso two-factor unenrolled`, and on the requests of a session that began out of scope (to notice when the user comes into scope), so keep the callback cheap. A user who has a second factor is asked for it whatever this returns.
+- **Parameters:** `$in_scope` (bool) is the scope decision. `$user` (`WP_User`) is the user, with the roles as just mapped at the sign-in.
+- **Result:** `true` means the user must have a second factor: refused, or sent to setup, depending on the mode. `false` means the user signs in as without the requirement.
+- **Security notes:** returning `false` lets a user with no second factor sign in with the identity provider's authentication alone. The `two_factor` check of `wp vip-sso preflight` lists the callbacks in `detail.site_filters`.
+
+### vip_sso_two_factor_setup_pass_hours
+
+```php
+apply_filters( 'vip_sso_two_factor_setup_pass_hours', int $hours ): int
+```
+
+- **Default:** `72`.
+- **When it runs:** when a setup pass is granted from a user's edit screen, when `wp vip-sso two-factor allow-setup` has no `--hours` option, and when `wp vip-sso two-factor status` and the edit screen button show the length.
+- **Result:** hours, cast to an integer and kept between `1` and `168`. A `--hours` option on the command replaces the filter's value.
+- **Example:** `add_filter( 'vip_sso_two_factor_setup_pass_hours', fn() => 24 );` for a one-day pass.
+- **Security notes:** a longer pass leaves the window in which whoever holds the identity provider account can enroll their own second factor open for longer. The pass is spent on first use and works only on the site that granted it.
+
+### vip_sso_two_factor_passed
+
+```php
+do_action( 'vip_sso_two_factor_passed', WP_User $user, string $provider_key )
+```
+
+- **When it runs:** after a user passes the second factor at the challenge after SSO sign-in, once the WordPress session exists. It runs after Two Factor's own `two_factor_user_authenticated` action, which VIP SSO also fires, with the provider object, so logging and security plugins see the event they see for a password sign-in. It does not run for a setup session, which passes no code.
+- **Parameters:** `$user` (`WP_User`) is the user who signed in. `$provider_key` (string) is the key of the provider that passed, such as `Two_Factor_Totp`.
+- **Related:** the `two_factor_passed` and `login` [audit lines](audit-log.md#audit-events).
+
+### vip_sso_two_factor_refused
+
+```php
+do_action( 'vip_sso_two_factor_refused', WP_User|null $user, string $reason )
+```
+
+- **When it runs:** each time the requirement refuses or ends a sign-in, including when the matching `two_factor_refused` audit line is skipped because one was already written in the last hour.
+- **Parameters:** `$user` (`WP_User` or `null`) is the user when known. `$reason` (string) is `unenrolled` (no second factor that counts, and no setup pass), `unavailable` (Two Factor or a method VIP SSO calls on it is missing), `expired` (the challenge is missing, wrong, past its 10 minutes, or already used), `kill_switch` (the challenge page was requested while the [kill switch](kill-switch.md) is on), or `too_many_attempts` (the challenge's five code attempts are used). For `kill_switch`, `$user` is `null` unless the request carried the challenge's real cookie.
+- **Related:** the `two_factor_refused` [audit line](audit-log.md#audit-events).
 
 ## WP Simple SAML hooks
 

@@ -219,7 +219,7 @@ runtime_config:
       help: Extra hosts sign-in may hand off to, besides the network's own sites.
 
 release:
-  plugin_version: 0.16.0
+  plugin_version: 0.17.0
   version_strategy: latest
   migration_required: false
-  changelog: Adds the version 2 handoff manifest, so VIP SSO can be configured from the VIP Dashboard through the generic integration loader.
+  changelog: Adds opt-in WordPress two-factor after SSO sign-in (off by default), with its three settings on the VIP Dashboard form.
