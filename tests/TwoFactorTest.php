@@ -458,6 +458,33 @@ class TwoFactorTest extends TestCase {
 		$this->assertSame( 'brand-b', current( $GLOBALS['__wp_sessions'][ self::USER ] )['vip_saml_idp'], 'complete() copies it onto the completed session' );
 	}
 
+	/** Verify 0.18.0 r2 R2-07: the identity (entity ID and certificate fingerprints) rides the hold, so the completed session is judged by it, not by the key alone. */
+	public function test_the_idp_identity_is_held_in_the_record_and_carried_to_the_completed_session(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID=https://primary.example.test/entity' );
+		VIP_SSO_Test_Idps::store( [ VIP_SSO_Test_Idps::entry( 'brand-b' ) ] );
+		\WPVIP\SSO\Idps\reset_request_state();
+
+		$this->turn_on();
+		$this->user();
+		$this->real_hooks();
+
+		\WPVIP\SSO\Idps\with_idp( 'brand-b', fn() => $this->acs( $GLOBALS['__wp_users']['u10@example.test'] ) );
+
+		$held = $this->record()['saml']['idp_id'];
+
+		$this->assertIsArray( $held, 'hold_session() keeps the recorded identity in the record' );
+		$this->assertSame( VIP_SSO_Test_Idps::entity_id( 'brand-b' ), $held['entity'] );
+		$this->assertNotSame( [], $held['certs'], 'with the fingerprints of its signing certificates' );
+
+		$this->carry_cookie();
+		$token    = $this->form_token( serve_challenge() );
+		$response = $this->post( '123456', $token );
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+
+		$this->assertArrayHasKey( 'redirect', $response );
+		$this->assertSame( $held, current( $GLOBALS['__wp_sessions'][ self::USER ] )['vip_saml_idp_id'], 'complete() copies it onto the completed session' );
+	}
+
 	public function test_a_single_idp_session_has_no_idp_field_after_the_challenge(): void {
 		$token = $this->form_token( $this->challenge() );
 

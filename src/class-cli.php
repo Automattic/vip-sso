@@ -1036,7 +1036,8 @@ class CLI {
 	 *
 	 * @param string $idp entityId.
 	 * @return string The key, or `removed:<key>` when no loaded identity provider has it (`removed` when the key
-	 *                is not remembered). Never `primary` for an identity provider the primary does not name.
+	 *                is not remembered). `primary` for an entity ID nobody claims only while the primary's own entity ID is
+	 *                unknown (a filter supplies its metadata), never for a remembered removed one (Identity\loaded_idp_key()).
 	 */
 	private function idp_column( $idp ) {
 		$key = Identity\loaded_idp_key( $idp );

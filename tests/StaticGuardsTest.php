@@ -89,6 +89,7 @@ class StaticGuardsTest extends TestCase {
 		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1',
 		'DROP TABLE IF EXISTS %i',
 		'SELECT user_id FROM %i FORCE INDEX (meta_key) WHERE meta_key IN (' . self::ROLE_HOLDER_KEYS . ') AND meta_value REGEXP %s LIMIT %d',
+		'SELECT 1 FROM %i FORCE INDEX (meta_key) WHERE meta_key = %s AND meta_value = %s LIMIT 1',
 	);
 
 	/** The section 4.1 schema, byte for byte, as the store's source holds it. */

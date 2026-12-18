@@ -93,9 +93,12 @@ use function WPVIP\SSO\Security\saml_auth;
 use function WPVIP\SSO\Security\signing_cert_fingerprint;
 use function WPVIP\SSO\Store\claim_name_id;
 use function WPVIP\SSO\Store\lock_account;
+use function WPVIP\SSO\Store\lock_registry;
+use function WPVIP\SSO\Store\meta_value_held;
 use function WPVIP\SSO\Store\name_id_key;
 use function WPVIP\SSO\Store\name_id_owner;
 use function WPVIP\SSO\Store\release_stale_name_id;
+use function WPVIP\SSO\Store\unlock_registry;
 use function WPVIP\SSO\Store\release_user;
 use function WPVIP\SSO\Store\unlock_account;
 
@@ -1091,12 +1094,34 @@ const BOUND_IDPS_RECHECK = 3600;
  * new look). Recorded before the binding row is written
  * (note_additional_idp()), so the flag is never behind the rows.
  *
+ * @param bool $fresh Read past the options cache (a writer, under the registry lock).
  * @return array<string,array{key: string, at: int}>
  */
-function bound_idp_registry() {
-	$stored   = apply_filters( 'wpsimplesaml_network_activated', false )
-		? get_site_option( \WPVIP\SSO\Idps\BOUND_OPTION, array() )
-		: get_option( \WPVIP\SSO\Idps\BOUND_OPTION, array() );
+function bound_idp_registry( $fresh = false ) {
+	$installing = null;
+
+	if ( apply_filters( 'wpsimplesaml_network_activated', false ) ) {
+		if ( $fresh && function_exists( 'get_current_network_id' ) ) {
+			wp_cache_delete( get_current_network_id() . ':' . \WPVIP\SSO\Idps\BOUND_OPTION, 'site-options' );
+			wp_cache_delete( get_current_network_id() . ':notoptions', 'site-options' );
+		}
+
+		$stored = get_site_option( \WPVIP\SSO\Idps\BOUND_OPTION, array() );
+	} else {
+		try {
+			if ( $fresh ) {
+				// While core is "installing", get_option() reads the row straight from the table and caches nothing (as Store\sp_keypair_read()).
+				$installing = wp_installing( true );
+			}
+
+			$stored = get_option( \WPVIP\SSO\Idps\BOUND_OPTION, array() );
+		} finally {
+			if ( null !== $installing ) {
+				wp_installing( $installing );
+			}
+		}
+	}
+
 	$registry = array();
 
 	foreach ( is_array( $stored ) ? $stored : array() as $entity => $row ) {
@@ -1124,6 +1149,65 @@ function store_bound_idp_registry( array $registry ) {
 	}
 
 	update_option( \WPVIP\SSO\Idps\BOUND_OPTION, $registry, true );
+}
+
+/** Tries, 20 ms apart, to take the registry lock before a writer gives up. */
+const BOUND_LOCK_TRIES = 5;
+
+/**
+ * Change the registry as a read-modify-write that cannot lose another
+ * request's change (verify 0.18.0 r2 R2-04): take the registry try-lock
+ * (Store\lock_registry()), read the option fresh, let $apply change what it
+ * read, write it, release. $apply gets the fresh registry and returns the new
+ * one, or null for no change.
+ *
+ * When the lock cannot be had, an add-only caller ($unlocked) still writes
+ * from a fresh read right before the write (a missed IdP would reopen PR-01,
+ * so remembering wins over waiting); a caller that forgets or ages an entry
+ * does nothing, which keeps the IdP remembered.
+ *
+ * @param callable $apply    function ( array $fresh ): ?array.
+ * @param bool     $unlocked Whether to write without the lock when it cannot be had.
+ * @return bool Whether $apply ran.
+ */
+function update_bound_idp_registry( callable $apply, $unlocked ) {
+	$token = 0;
+
+	for ( $try = 0; $try < BOUND_LOCK_TRIES; ++$try ) {
+		$lock = lock_registry();
+
+		if ( \WPVIP\SSO\Store\CLAIMED === $lock['state'] ) {
+			$token = (int) $lock['token'];
+			break;
+		}
+
+		if ( \WPVIP\SSO\Store\DUPLICATE !== $lock['state'] ) {
+			break;
+		}
+
+		usleep( 20000 );
+	}
+
+	if ( $token < 1 && ! $unlocked ) {
+		return false;
+	}
+
+	try {
+		$fresh = bound_idp_registry( true );
+		$next  = $apply( $fresh );
+
+		if ( is_array( $next ) && $next !== $fresh ) {
+			store_bound_idp_registry( $next );
+		}
+	} finally {
+		if ( $token > 0 ) {
+			unlock_registry( $token );
+		}
+	}
+
+	unloaded_bound_idps( true );
+
+	return true;
 }
 
 /**
@@ -1155,13 +1239,21 @@ function note_additional_idp( $idp ) {
 		return;
 	}
 
-	$registry[ $idp ] = array(
-		'key' => $key,
-		'at'  => time(),
-	);
+	update_bound_idp_registry(
+		static function ( array $fresh ) use ( $idp, $key ) {
+			if ( ! empty( $fresh[ $idp ]['at'] ) && $key === $fresh[ $idp ]['key'] ) {
+				return null;
+			}
 
-	store_bound_idp_registry( $registry );
-	unloaded_bound_idps( true );
+			$fresh[ $idp ] = array(
+				'key' => $key,
+				'at'  => time(),
+			);
+
+			return $fresh;
+		},
+		true
+	);
 }
 
 /**
@@ -1173,18 +1265,27 @@ function note_additional_idp( $idp ) {
  */
 function recheck_bound_idps() {
 	$registry = bound_idp_registry();
-	$fresh    = array_filter( $registry, static fn( $row ) => 0 !== $row['at'] );
+	$pending  = array_filter( $registry, static fn( $row ) => 0 !== $row['at'] );
 
-	if ( array() === $fresh ) {
+	if ( array() === $pending ) {
 		return;
 	}
 
-	foreach ( $registry as $entity => $row ) {
-		$registry[ $entity ]['at'] = 0;
-	}
+	update_bound_idp_registry(
+		static function ( array $fresh ) {
+			$changed = false;
 
-	store_bound_idp_registry( $registry );
-	unloaded_bound_idps( true );
+			foreach ( $fresh as $entity => $row ) {
+				if ( 0 !== $row['at'] ) {
+					$fresh[ $entity ]['at'] = 0;
+					$changed                = true;
+				}
+			}
+
+			return $changed ? $fresh : null;
+		},
+		true
+	);
 }
 
 /**
@@ -1253,10 +1354,10 @@ function unloaded_bound_idps( $reset = false ) {
 		return $closed;
 	}
 
-	$busy    = true;
-	$out     = array();
-	$changed = false;
-	$now     = time();
+	$busy  = true;
+	$out   = array();
+	$looks = array();
+	$now   = time();
 
 	try {
 		foreach ( $registry as $entity => $row ) {
@@ -1271,31 +1372,53 @@ function unloaded_bound_idps( $reset = false ) {
 				continue;
 			}
 
-			$holder = get_users(
-				array(
-					'meta_key'   => NAME_ID_IDP_META_KEY, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- indexed column, one row wanted.
-					'meta_value' => $entity, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- the meta_key index narrows it first.
-					'number'     => 1,
-					'fields'     => 'ID',
-					'blog_id'    => 0, // user meta is global.
-				)
-			);
+			// A direct existence query, so no user-query filter can hide a holder. An error reads as "still held".
+			$held           = meta_value_held( NAME_ID_IDP_META_KEY, $entity );
+			$out[ $entity ] = $row['key'];
 
-			$changed = true;
-
-			if ( is_array( $holder ) && array() !== $holder ) {
-				$registry[ $entity ]['at'] = $now;
-				$out[ $entity ]            = $row['key'];
-			} else {
-				unset( $registry[ $entity ] );
+			if ( null !== $held ) {
+				$looks[ $entity ] = array(
+					'seen' => $row['at'],
+					'held' => $held,
+				);
 			}
 		}
 	} finally {
 		$busy = false;
 	}
 
-	if ( $changed ) {
-		store_bound_idp_registry( $registry );
+	if ( array() !== $looks ) {
+		// Applied to a fresh read under the lock: only the entries this request looked up, and only while unchanged since (an unbind or a new binding in between wins).
+		$forgotten = array();
+
+		update_bound_idp_registry(
+			static function ( array $fresh ) use ( $looks, $now, &$forgotten ) {
+				$changed = false;
+
+				foreach ( $looks as $entity => $look ) {
+					if ( ! isset( $fresh[ $entity ] ) || $fresh[ $entity ]['at'] !== $look['seen'] ) {
+						continue;
+					}
+
+					if ( $look['held'] ) {
+						$fresh[ $entity ]['at'] = $now;
+					} else {
+						unset( $fresh[ $entity ] );
+						$forgotten[] = $entity;
+					}
+
+					$changed = true;
+				}
+
+				return $changed ? $fresh : null;
+			},
+			false
+		);
+
+		// An IdP the registry just forgot is not reported as unloaded-but-bound.
+		foreach ( $forgotten as $entity ) {
+			unset( $out[ $entity ] );
+		}
 	}
 
 	$memo[ $stamp ] = $out;
@@ -1307,7 +1430,12 @@ function unloaded_bound_idps( $reset = false ) {
  * The key of the loaded IdP an entityId names, '' when no loaded IdP has it:
  * unlike idp_key_for(), a metadata-configured primary does not claim every
  * entityId it cannot name, so a removed IdP's accounts are never shown as the
- * primary's (`wp vip-sso bindings`, red team 0.18.0 V-08).
+ * primary's (`wp vip-sso bindings`, red team 0.18.0 V-08). In order: a loaded
+ * key; '' for an entityId the bound registry remembers (the caller shows
+ * `removed:<key>`); `primary` when the primary's entityId is unknown (no
+ * constant, no readable metadata: a filter supplies it), which then owns every
+ * entityId nobody else claims (verify 0.18.0 r2 R2-02); otherwise ''. Display
+ * and `bindings --idp` only: no sign-in decision reads it.
  *
  * @param string $entity entityId.
  * @return string
@@ -1325,7 +1453,14 @@ function loaded_idp_key( $entity ) {
 		}
 	}
 
-	return in_array( $entity, loaded_entity_ids(), true ) ? \WPVIP\SSO\Idps\PRIMARY : '';
+	if ( in_array( $entity, loaded_entity_ids(), true ) ) {
+		return \WPVIP\SSO\Idps\PRIMARY;
+	}
+
+	// A remembered additional IdP is never the primary's; a primary whose entityId nothing can name (filter-supplied metadata) is the only identity provider that can have recorded one nobody else claims.
+	$unknown = array() === (array) \WPVIP\SSO\Idps\primary()['entity_ids'];
+
+	return ( $unknown && '' === removed_idp_key( $entity ) ) ? \WPVIP\SSO\Idps\PRIMARY : '';
 }
 
 /**

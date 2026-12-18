@@ -964,7 +964,7 @@ class IdentityMultiIdpTest extends TestCase {
 		$this->assertSame( self::KEY_B, $rows[12]['idp'], 'the key, so it can be passed back to --idp' );
 		$this->assertSame( '-', $rows[13]['idp'] );
 		$this->assertSame( '-', $rows[13]['entity_id'] );
-		$this->assertSame( 'not loaded', $rows[14]['idp'] );
+		$this->assertSame( 'removed', $rows[14]['idp'], 'no loaded IdP has it and the registry never saw it' );
 		$this->assertSame( \WPVIP\SSO\Preflight\redact_userinfo( self::entity_b() ), $rows[12]['entity_id'] );
 		$this->assertSame( \WPVIP\SSO\Preflight\redact_userinfo( 'https://gone.example.test/entity' ), $rows[14]['entity_id'] );
 	}
