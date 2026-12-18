@@ -129,6 +129,11 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		$_REQUEST = [];
 		unset( $_SERVER['REQUEST_METHOD'] );
 
+		// The upstream redirection shim's URL. SpSigningKeyTest sets it to
+		// sp.example.com and never put it back, which changed the redirect in
+		// LoginChooserTest's byte-identical login form under CI seed 1797600257.
+		unset( $GLOBALS['__saml_redirect_url'] );
+
 		// The role definitions. PreflightTest's throwing-role-lookup case sets
 		// one to an object and several classes add roles without putting the
 		// table back; a class that snapshots the table in setUpBeforeClass()
