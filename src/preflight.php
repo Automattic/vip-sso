@@ -3819,7 +3819,7 @@ function check_two_factor() {
 		$one = 1 === count( $split['weak'] );
 
 		$suffix .= sprintf(
-			' This network is in per-site mode and %s %s (of %d other site(s) examined) %s two-factor off or let users without a factor sign in to set one up. A second factor belongs to the user on every site of the network, so one enrolled there is held here too. Refuse mode stays strict on this site through the stamp (user meta _vip_sso_2fa_unverified) VIP SSO puts on a factor that was enrolled without a code: this site does not count a stamped factor. Require two-factor in refuse mode on every site, or use network mode, so the sites agree.',
+			' This network is in per-site mode and %s %s (of %d other site(s) examined) %s two-factor off or let users without a factor sign in to set one up. A second factor belongs to the user on every site of the network, so one enrolled there is held here too. Refuse mode stays strict on this site: it counts a factor only if it was set up before this site required two-factor, or this site trusts it (the user passed a code here when adding it, or confirmed it here with one code after an administrator allowed setup). A user whose factor was set up on such a site later is held to that rule here and needs a setup pass. Require two-factor in refuse mode on every site, or use network mode, so the sites agree.',
 			$one ? 'site' : 'sites',
 			implode( ', ', $split['weak'] ),
 			$split['examined'],

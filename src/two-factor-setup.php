@@ -42,6 +42,9 @@ const SESSION_LIFETIME = 3600;
 /** The admin-post action of the user-edit row. */
 const PASS_ACTION = 'vip_sso_2fa_setup';
 
+/** The admin-post action of the profile's "confirm this authenticator" form. */
+const CONFIRM_ACTION = 'vip_sso_2fa_confirm';
+
 /**
  * Capabilities a setup session keeps, by name as the platform does
  * (two-factor.php, wpcom_vip_two_factor_filter_caps()), plus `edit_user` on
@@ -71,6 +74,9 @@ function bootstrap() {
 	add_action( 'admin_notices', __NAMESPACE__ . '\\pass_result_notice' );
 	add_action( 'edit_user_profile', __NAMESPACE__ . '\\render_pass_row' );
 	add_action( 'admin_post_' . PASS_ACTION, __NAMESPACE__ . '\\handle_pass_post' );
+	add_action( 'show_user_profile', __NAMESPACE__ . '\\render_confirm_forms', 20 );
+	add_action( 'admin_post_' . CONFIRM_ACTION, __NAMESPACE__ . '\\handle_confirm_post' );
+	add_action( 'admin_notices', __NAMESPACE__ . '\\confirm_result_notice' );
 	add_action( 'admin_footer', __NAMESPACE__ . '\\render_pass_form' );
 }
 
@@ -856,7 +862,7 @@ function render_pass_row( $profile_user ) {
 		$status = __( 'No setup pass. This user cannot sign in with SSO until two-factor authentication is set up or a pass allows it.', 'vip-sso' );
 
 		if ( TwoFactor\accepted_providers( $profile_user ) ) {
-			$status .= ' ' . __( 'The second factor on this account was enrolled without a code on another site, and this site does not count it.', 'vip-sso' );
+			$status .= ' ' . __( 'This account has a second factor that this site does not count yet: it was set up on another site of this network after two-factor was required here. After a setup pass, the user can confirm it on their profile with one code.', 'vip-sso' );
 		}
 	}
 
@@ -968,6 +974,274 @@ function pass_result_notice() {
 		'granted' => array( 'success', __( 'Setup allowed. The user can now sign in once to set up two-factor authentication.', 'vip-sso' ) ),
 		'revoked' => array( 'success', __( 'Setup pass revoked.', 'vip-sso' ) ),
 		'refused' => array( 'error', __( 'The setup pass was not changed. You need a session that used two-factor authentication, and permission to edit this user.', 'vip-sso' ) ),
+	);
+
+	if ( ! isset( $messages[ $result ] ) ) {
+		return;
+	}
+
+	printf( '<div class="notice notice-%1$s"><p>%2$s</p></div>', esc_attr( $messages[ $result ][0] ), esc_html( $messages[ $result ][1] ) );
+}
+
+
+// --- Confirm an existing authenticator for this site ---------------------------
+
+/**
+ * The providers a user can confirm on this site, as Two Factor's provider
+ * objects by key: only in a live setup session an administrator's pass
+ * allowed on this site, on a site that holds providers to the trust rule, and
+ * only providers the user has enabled that this site does not count.
+ *
+ * @param \WP_User $user The signed-in user.
+ * @return object[] Provider key => provider.
+ */
+function confirmable_providers( $user ) {
+	if ( ! is_object( $user ) || empty( $user->ID ) || ! TwoFactor\available() || ! TwoFactor\tracking_trust() || ! TwoFactor\is_setup_session() ) {
+		return array();
+	}
+
+	$session = \WPVIP\SSO\Security\current_saml_session();
+
+	if ( ! is_array( $session ) || 'pass' !== ( $session[ TwoFactor\SESSION_SETUP_VIA ] ?? '' ) || (int) ( $session['vip_saml_site'] ?? 0 ) !== (int) get_current_blog_id() ) {
+		return array();
+	}
+
+	$available = (array) \Two_Factor_Core::get_available_providers_for_user( $user );
+	$out       = array();
+
+	foreach ( TwoFactor\untrusted_providers( $user ) as $key ) {
+		if ( is_object( $available[ $key ] ?? null ) ) {
+			$out[ $key ] = $available[ $key ];
+		}
+	}
+
+	return $out;
+}
+
+/**
+ * A form token for the confirm forms: random, and signed for this user and
+ * this session, so only the server can issue one. It is spent once
+ * (run_confirm()).
+ *
+ * @param int    $user_id User ID.
+ * @param string $scope   Hash of the session token.
+ * @return string `id.signature`.
+ */
+function confirm_form_token( $user_id, $scope ) {
+	$id = TwoFactor\random_token();
+
+	return $id . '.' . hash_hmac( 'sha256', 'confirm|' . (int) $user_id . '|' . $scope . '|' . $id, wp_salt( 'nonce' ) );
+}
+
+/**
+ * The id of a confirm form token that is signed for this user and session, or ''.
+ *
+ * @param string $token  Posted token.
+ * @param int    $user_id User ID.
+ * @param string $scope  Hash of the session token.
+ * @return string
+ */
+function confirm_form_token_id( $token, $user_id, $scope ) {
+	$parts = explode( '.', (string) $token, 2 );
+
+	if ( 2 !== count( $parts ) || '' === $parts[0] ) {
+		return '';
+	}
+
+	$expected = hash_hmac( 'sha256', 'confirm|' . (int) $user_id . '|' . $scope . '|' . $parts[0], wp_salt( 'nonce' ) );
+
+	return hash_equals( $expected, $parts[1] ) ? $parts[0] : '';
+}
+
+/**
+ * Action callback for `show_user_profile` at priority 20: in a pass setup
+ * session, each enabled provider this site does not count, with a form that
+ * takes one code from it. The forms are printed in the footer
+ * (`form` attribute), as the user-edit row's is, so they never nest in the
+ * profile form.
+ *
+ * @param \WP_User $profile_user The user whose profile is shown.
+ */
+function render_confirm_forms( $profile_user ) {
+	$current = (int) get_current_user_id();
+
+	if ( ! is_object( $profile_user ) || (int) $profile_user->ID !== $current ) {
+		return;
+	}
+
+	$providers = confirmable_providers( $profile_user );
+	$token     = \WPVIP\SSO\Security\authenticating_token( (int) $profile_user->ID );
+
+	if ( ! $providers || '' === $token ) {
+		return;
+	}
+
+	$form_token = confirm_form_token( (int) $profile_user->ID, hash( 'sha256', $token ) );
+
+	echo '<h2 id="vip-sso-2fa-confirm">' . esc_html__( 'Confirm an authenticator for this site', 'vip-sso' ) . '</h2>';
+	echo '<p>' . esc_html__( 'This site does not count the second factors below yet: they were set up on another site of this network. Enter one current code from each one you want this site to accept. You do not need to remove or set it up again.', 'vip-sso' ) . '</p>';
+	echo '<table class="form-table" role="presentation">';
+
+	foreach ( $providers as $key => $provider ) {
+		$label = method_exists( $provider, 'get_label' ) ? (string) $provider->get_label() : (string) $key;
+		$form  = 'vip-sso-2fa-confirm-' . sanitize_key( (string) $key );
+		$field = $form . '-code';
+
+		echo '<tr><th scope="row"><label for="' . esc_attr( $field ) . '">' . esc_html( $label ) . '</label></th><td>';
+		echo '<input type="text" class="regular-text" id="' . esc_attr( $field ) . '" name="authcode" form="' . esc_attr( $form ) . '" autocomplete="one-time-code" /> ';
+		echo '<button type="submit" class="button" form="' . esc_attr( $form ) . '">' . esc_html__( 'Confirm this authenticator for this site', 'vip-sso' ) . '</button>';
+		echo '</td></tr>';
+
+		$GLOBALS['vip_sso_2fa_confirm_forms'][ $form ] = array(
+			'provider' => (string) $key,
+			'token'    => $form_token,
+			'user_id'  => (int) $profile_user->ID,
+		);
+	}
+
+	echo '</table>';
+
+	add_action( 'admin_footer', __NAMESPACE__ . '\\render_confirm_form_shells' );
+}
+
+/**
+ * Action callback for `admin_footer`: the forms the profile's confirm buttons submit.
+ */
+function render_confirm_form_shells() {
+	foreach ( (array) ( $GLOBALS['vip_sso_2fa_confirm_forms'] ?? array() ) as $id => $form ) {
+		echo '<form id="' . esc_attr( $id ) . '" method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="' . esc_attr( CONFIRM_ACTION ) . '" />';
+		echo '<input type="hidden" name="provider" value="' . esc_attr( $form['provider'] ) . '" />';
+		echo '<input type="hidden" name="vip_sso_2fa_confirm_token" value="' . esc_attr( $form['token'] ) . '" />';
+		wp_nonce_field( 'vip_sso_2fa_confirm_' . $form['user_id'], 'vip_sso_2fa_confirm_nonce', false );
+		echo '</form>';
+	}
+}
+
+/**
+ * Judge one confirm request. The one path that adds a site to a provider's
+ * trust list. In order: the session may confirm this provider; the signed form
+ * token is spent once (Store\claim); one of the session's MAX_ATTEMPTS attempts
+ * is taken before the code is judged (the cap is per setup session, so parallel
+ * requests cannot judge more than it); then Two Factor's own provider
+ * validation judges the code. Only a passed code adds this site.
+ *
+ * @param \WP_User $user       The signed-in user.
+ * @param string   $key        Provider key.
+ * @param string   $form_token Posted form token.
+ * @return string `confirmed`, `failed`, `ended`, `unavailable` or `refused`.
+ */
+function run_confirm( $user, $key, $form_token ) {
+	$providers = confirmable_providers( $user );
+	$session   = \WPVIP\SSO\Security\current_saml_session();
+	$token     = \WPVIP\SSO\Security\authenticating_token( (int) $user->ID );
+
+	if ( ! isset( $providers[ $key ] ) || ! is_array( $session ) || '' === $token ) {
+		return 'refused';
+	}
+
+	$scope   = hash( 'sha256', $token );
+	$id      = confirm_form_token_id( $form_token, (int) $user->ID, $scope );
+	$expires = (int) ( $session[ TwoFactor\SESSION_SETUP ] ?? 0 ) + 60;
+
+	if ( '' === $id ) {
+		return 'refused';
+	}
+
+	$spent = Store\claim( Store\KIND_2FA_FORM, 'confirm-form|' . (int) $user->ID . '|' . $scope . '|' . $id, $expires );
+
+	if ( Store\UNAVAILABLE === $spent ) {
+		return 'unavailable';
+	}
+
+	if ( Store\CLAIMED !== $spent ) {
+		return 'refused';
+	}
+
+	$attempt = 0;
+
+	for ( $n = 1; $n <= TwoFactor\MAX_ATTEMPTS; $n++ ) {
+		$state = Store\claim( Store\KIND_2FA_ATTEMPT, 'confirm-try|' . (int) $user->ID . '|' . $scope . '|' . $n, $expires );
+
+		if ( Store\CLAIMED === $state ) {
+			$attempt = $n;
+			break;
+		}
+
+		if ( Store\UNAVAILABLE === $state ) {
+			return 'unavailable';
+		}
+	}
+
+	if ( 0 === $attempt ) {
+		return 'ended';
+	}
+
+	$result = \Two_Factor_Core::process_provider( $providers[ $key ], $user, true );
+
+	if ( true === $result && TwoFactor\trust_add_site( (int) $user->ID, $key, (int) get_current_blog_id() ) ) {
+		log_event(
+			'two_factor_factor_confirmed',
+			array(
+				'user_id'  => (int) $user->ID,
+				'site_id'  => (int) get_current_blog_id(),
+				'provider' => $key,
+			)
+		);
+
+		return 'confirmed';
+	}
+
+	if ( true === $result ) {
+		return 'unavailable';
+	}
+
+	if ( is_wp_error( $result ) ) {
+		do_action( 'wp_login_failed', $user->user_login, $result ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's hook, as Two Factor fires it.
+	}
+
+	log_event(
+		'two_factor_failed',
+		array(
+			'user_id' => (int) $user->ID,
+			'site_id' => (int) get_current_blog_id(),
+			'count'   => (int) get_user_meta( $user->ID, defined( 'Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY' ) ? \Two_Factor_Core::USER_FAILED_LOGIN_ATTEMPTS_KEY : '_two_factor_failed_login_attempts', true ),
+		)
+	);
+
+	return TwoFactor\MAX_ATTEMPTS <= $attempt ? 'ended' : 'failed';
+}
+
+/**
+ * Action callback for `admin_post_vip_sso_2fa_confirm`: nonce, then the
+ * confirm, then back to the profile with the result.
+ */
+function handle_confirm_post() {
+	$user_id = (int) get_current_user_id();
+
+	check_admin_referer( 'vip_sso_2fa_confirm_' . $user_id, 'vip_sso_2fa_confirm_nonce' );
+
+	$user   = get_userdata( $user_id );
+	$key    = isset( $_POST['provider'] ) ? sanitize_text_field( wp_unslash( $_POST['provider'] ) ) : '';
+	$token  = isset( $_POST['vip_sso_2fa_confirm_token'] ) ? sanitize_text_field( wp_unslash( $_POST['vip_sso_2fa_confirm_token'] ) ) : '';
+	$result = $user ? run_confirm( $user, $key, $token ) : 'refused';
+
+	wp_safe_redirect( add_query_arg( 'vip_sso_2fa_confirm', $result, admin_url( 'profile.php' ) ) . '#vip-sso-2fa-confirm' );
+	exit;
+}
+
+/**
+ * Action callback for `admin_notices`: the result of the last confirm.
+ */
+function confirm_result_notice() {
+	$result = isset( $_GET['vip_sso_2fa_confirm'] ) ? sanitize_key( wp_unslash( $_GET['vip_sso_2fa_confirm'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only, from a fixed list.
+
+	$messages = array(
+		'confirmed'   => array( 'success', __( 'Authenticator confirmed for this site. Sign out and sign in again: you will be asked for a code.', 'vip-sso' ) ),
+		'failed'      => array( 'error', __( 'That code was not accepted. Try the next code.', 'vip-sso' ) ),
+		'ended'       => array( 'error', __( 'Too many attempts. Sign in again, and ask an administrator to allow setup again.', 'vip-sso' ) ),
+		'unavailable' => array( 'error', __( 'The code could not be checked right now. Try again in a moment.', 'vip-sso' ) ),
+		'refused'     => array( 'error', __( 'The authenticator was not confirmed. Reload your profile and try again.', 'vip-sso' ) ),
 	);
 
 	if ( ! isset( $messages[ $result ] ) ) {

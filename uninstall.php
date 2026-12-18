@@ -109,7 +109,14 @@ const UNINSTALL_MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
  * here on their own; tests/UninstallTest.php fails when the names differ.
  * User meta is one table for a whole network, so one call covers every site.
  */
-const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_unverified' );
+const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_trust' );
+
+/**
+ * The per-site option holding the time a site first required two-factor
+ * (TwoFactor\REQUIRED_SINCE_OPTION), deleted on every site.
+ * tests/UninstallTest.php fails when the names differ.
+ */
+const UNINSTALL_REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
 
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
@@ -172,6 +179,7 @@ function uninstall_delete_site_census() {
 
 	delete_option( UNINSTALL_ATTRIBUTES_MATCHED_OPTION );
 	delete_option( UNINSTALL_REWRITE_HEALED_OPTION );
+	delete_option( UNINSTALL_REQUIRED_SINCE_OPTION );
 
 	// The managed SP keypair of this site (per-site mode and single sites).
 	Store\sp_keypair_delete_everywhere();

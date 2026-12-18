@@ -350,7 +350,7 @@ class UninstallTest extends TestCase {
 	 */
 	public function test_uninstall_deletes_the_two_factor_user_meta_for_every_user_and_only_that(): void {
 		$GLOBALS['__wp_user_meta'] = [
-			3 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 1 ], '_vip_sso_2fa_unverified' => 'Two_Factor_Totp', 'nickname' => 'three' ],
+			3 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 1 ], '_vip_sso_2fa_trust' => [ 'provider' => 'Two_Factor_Totp', 'sites' => [ 3 ], 'since' => 1 ], 'nickname' => 'three' ],
 			4 => [ '_vip_sso_2fa_setup_pass' => [ 'site' => 2 ], '_two_factor_totp_key' => 'KEPT' ],
 			5 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ] ],
 		];
@@ -379,7 +379,7 @@ class UninstallTest extends TestCase {
 	public function test_a_network_uninstall_deletes_the_two_factor_user_meta_once(): void {
 		$GLOBALS['__wp_is_multisite'] = true;
 		$GLOBALS['__wp_sites']        = [ 1, 2, 3 ];
-		$GLOBALS['__wp_user_meta']    = [ 7 => [ '_vip_sso_2fa_challenge' => [ 'site' => 3 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 2 ], '_vip_sso_2fa_unverified' => 'Two_Factor_Totp' ] ];
+		$GLOBALS['__wp_user_meta']    = [ 7 => [ '_vip_sso_2fa_challenge' => [ 'site' => 3 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 2 ], '_vip_sso_2fa_trust' => [ 'provider' => 'Two_Factor_Totp', 'sites' => [ 3 ], 'since' => 1 ] ] ];
 
 		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
 
@@ -393,7 +393,7 @@ class UninstallTest extends TestCase {
 	public function test_the_two_factor_meta_key_names_in_uninstall_are_pinned(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
 
-		$this->assertStringContainsString( "const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_unverified' );", $source );
+		$this->assertStringContainsString( "const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_trust' );", $source );
 		$this->assertStringContainsString( "delete_metadata( 'user', 0, \$key, '', true );", $source );
 
 		foreach ( [ '/src/two-factor.php' => '_vip_sso_2fa_challenge', '/src/two-factor-setup.php' => '_vip_sso_2fa_setup_pass' ] as $file => $key ) {
@@ -424,6 +424,58 @@ class UninstallTest extends TestCase {
 		require dirname( __DIR__ ) . '/uninstall.php';
 
 		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_options'] );
+	}
+
+	/**
+	 * PA-vip-sso-220: the per-site "required since" option goes with the plugin (a single site)...
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_single_site_uninstall_deletes_the_two_factor_required_since_option(): void {
+		$GLOBALS['__wp_options'] = [ 'vip_sso_2fa_required_since' => 1700000000, 'someone_elses' => 1 ];
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		$this->assertSame( [ 'someone_elses' => 1 ], $GLOBALS['__wp_options'] );
+	}
+
+	/**
+	 * ...and on every site of a network.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_network_uninstall_deletes_the_two_factor_required_since_option_on_every_site(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_sites']        = [ 1, 2, 3 ];
+		$GLOBALS['__wp_current_blog'] = 2;
+		$GLOBALS['__wp_option_rows']  = [];
+
+		foreach ( [ 1, 2, 3 ] as $site ) {
+			$GLOBALS['__wp_option_rows'][ $site ] = [
+				'vip_sso_2fa_required_since' => [ 'value' => 1700000000, 'autoload' => false ],
+				'someone_elses'              => [ 'value' => 1, 'autoload' => true ],
+			];
+		}
+
+		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
+
+		require dirname( __DIR__ ) . '/uninstall.php';
+
+		foreach ( [ 1, 2, 3 ] as $site ) {
+			$this->assertArrayNotHasKey( 'vip_sso_2fa_required_since', $GLOBALS['__wp_option_rows'][ $site ], 'site ' . $site );
+			$this->assertArrayHasKey( 'someone_elses', $GLOBALS['__wp_option_rows'][ $site ], 'site ' . $site );
+		}
+	}
+
+	/** The option and meta names in uninstall are the ones the two-factor files use. */
+	public function test_the_trust_names_in_uninstall_are_the_ones_the_code_uses(): void {
+		$this->assertSame( 'vip_sso_2fa_required_since', \WPVIP\SSO\TwoFactor\REQUIRED_SINCE_OPTION );
+		$this->assertSame( '_vip_sso_2fa_trust', \WPVIP\SSO\TwoFactor\TRUST_META );
+		$this->assertStringContainsString( "const UNINSTALL_REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';", (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' ) );
 	}
 
 	/**

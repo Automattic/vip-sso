@@ -322,8 +322,9 @@ class Two_Factor_CLI {
 	/**
 	 * The provider types that count as a factor for one user: exactly what the
 	 * this site's challenge counts, through TwoFactor\challenge_providers(): the
-	 * vip_sso_two_factor_accepted_providers filter is applied, and in refuse
-	 * mode so are the stamps (factors enrolled without a code are listed apart).
+	 * vip_sso_two_factor_accepted_providers filter is applied, and on a network in
+	 * per-site mode so is the trust rule (factors this site does not count are
+	 * listed apart).
 	 *
 	 * @param \WP_User $user The user.
 	 * @return string
@@ -333,12 +334,12 @@ class Two_Factor_CLI {
 			return 'n/a';
 		}
 
-		$keys    = TwoFactor\challenge_providers( $user );
-		$stamped = array_values( array_diff( TwoFactor\accepted_providers( $user ), $keys ) );
-		$text    = $keys ? implode( ', ', $keys ) : 'none';
+		$keys  = TwoFactor\challenge_providers( $user );
+		$other = array_values( array_diff( TwoFactor\accepted_providers( $user ), $keys ) );
+		$text  = $keys ? implode( ', ', $keys ) : 'none';
 
-		if ( $stamped ) {
-			$text .= ' (enrolled without a code on another site, not counted here: ' . implode( ', ', $stamped ) . ')';
+		if ( $other ) {
+			$text .= ' (per-site mode: set up on another site of this network, not counted here until the user confirms it with a setup pass: ' . implode( ', ', $other ) . ')';
 		}
 
 		return $text;

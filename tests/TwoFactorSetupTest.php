@@ -993,10 +993,16 @@ class TwoFactorSetupTest extends TestCase {
 		$this->assertEmpty( $this->pass_meta() );
 	}
 
-	/** R2-04: a user whose factors are all stamped counts as unenrolled on a refuse site. */
+	/**
+	 * R2-04: a user whose factors this refuse site does not count is unenrolled here. Per-site mode: the factor
+	 * was enabled after this site turned the requirement on, and only site 2 trusts it.
+	 */
 	private function all_stamped_user(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_filters']['wpsimplesaml_network_activated'][10][] = '__return_false';
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since']          = time() - 100;
 		$this->user( self::USER, [ self::TOTP ] );
-		add_user_meta( self::USER, '_vip_sso_2fa_unverified', self::TOTP );
+		add_user_meta( self::USER, '_vip_sso_2fa_trust', [ 'provider' => self::TOTP, 'sites' => [ 2 ], 'since' => time() ] );
 	}
 
 	public function test_r2_04_a_grant_to_a_user_whose_factors_are_all_stamped_succeeds(): void {
@@ -1021,7 +1027,7 @@ class TwoFactorSetupTest extends TestCase {
 		$html = (string) ob_get_clean();
 
 		$this->assertStringNotContainsString( 'so no pass is needed', $html );
-		$this->assertStringContainsString( 'enrolled without a code on another site', $html );
+		$this->assertStringContainsString( 'set up on another site of this network after two-factor was required here', $html );
 		$this->assertStringContainsString( 'vip-sso-2fa-setup-form', $html, 'the grant button is offered' );
 	}
 

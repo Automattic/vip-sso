@@ -333,6 +333,10 @@ class TwoFactorTest extends TestCase {
 		$this->assertSame( 10, has_filter( 'attach_session_information', 'WPVIP\\SSO\\Security\\attach_saml_session_flag' ) );
 		$this->assertSame( 10, has_filter( 'update_user_metadata', 'WPVIP\\SSO\\TwoFactor\\note_enrollment' ), 'enrollment provenance (RT-P-02)' );
 		$this->assertSame( 10, has_filter( 'add_user_metadata', 'WPVIP\\SSO\\TwoFactor\\note_enrollment' ) );
+		$this->assertSame( 10, has_filter( 'add_option_vip_simple_saml_settings', 'WPVIP\\SSO\\TwoFactor\\note_settings_added' ), 'turn-on time (PA-vip-sso-220)' );
+		$this->assertSame( 10, has_filter( 'update_option_vip_simple_saml_settings', 'WPVIP\\SSO\\TwoFactor\\note_settings_updated' ) );
+		$this->assertSame( 20, has_filter( 'show_user_profile', 'WPVIP\\SSO\\TwoFactorSetup\\render_confirm_forms' ) );
+		$this->assertSame( 10, has_filter( 'admin_post_vip_sso_2fa_confirm', 'WPVIP\\SSO\\TwoFactorSetup\\handle_confirm_post' ) );
 	}
 
 	// --- the outcome table (3.5) ------------------------------------------------
