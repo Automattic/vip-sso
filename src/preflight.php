@@ -3746,6 +3746,18 @@ function two_factor_recovery_text() {
 
 	$kill = 'turn on the kill switch (WPVIP_SSO_KILL_SWITCH set to true in the VIP Dashboard), which always works.';
 
+	// An unrecognized value is ignored: the requirement then comes from the
+	// saved Settings option, and from the default (off) when none is saved.
+	$raw = null === $source ? null : \WPVIP\SSO\env( 'VIP_SAML_REQUIRE_2FA' );
+
+	if ( null !== $raw && null === \WPVIP\SSO\parse_flag( $raw ) ) {
+		return sprintf(
+			'correct or remove the invalid value in %s (it is not a recognized on or off value, so it is ignored and the site falls back to the Settings screen option, whose default is off), or %s',
+			$source,
+			$kill
+		);
+	}
+
 	if ( null !== $source && ( 0 === strpos( $source, 'VIP_SSO_CONFIG[' ) || defined( 'VIP_SAML_REQUIRE_2FA' ) ) ) {
 		return sprintf(
 			'turn it off in %s, which decides the setting (the WPVIP_SSO_REQUIRE_2FA environment variable cannot override it), or %s',

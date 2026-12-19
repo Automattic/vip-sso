@@ -107,7 +107,7 @@ test( 'the challenge page, and the refusal page for a user with no factor', asyn
 		await refused.locator( '#password' ).fill( 'editor-pass' );
 		await refused.locator( '#kc-login' ).click();
 		expect( ( await verify ).status() ).toBe( 403 );
-		await expect( refused.getByText( 'your account has none set up' ) ).toBeVisible();
+		await expect( refused.getByText( 'this sign-in could not be completed' ) ).toBeVisible();
 		await expectClean( refused, 'the refusal page' );
 	} finally {
 		await context.close();

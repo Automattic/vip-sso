@@ -31,6 +31,12 @@ use function WPVIP\SSO\Security\log_event;
 /** The setup pass (user meta): array( site, until, granted_by ). */
 const PASS_META = '_vip_sso_2fa_setup_pass';
 
+/** The one-use "setup allowed" notice flash (user meta of the grantor): array( user, at ). */
+const PASS_FLASH_META = '_vip_sso_2fa_setup_flash';
+
+/** How long that flash can be shown after the grant. */
+const PASS_FLASH_SECONDS = 300;
+
 /** Default pass life in hours; `vip_sso_two_factor_setup_pass_hours` changes it, clamped to the bounds below. */
 const DEFAULT_PASS_HOURS = 72;
 const MIN_PASS_HOURS     = 1;
@@ -545,7 +551,19 @@ function setup_session_notice() {
 	}
 
 	$session = \WPVIP\SSO\Security\current_saml_session();
-	$minutes = max( 1, (int) ceil( ( (int) ( $session[ TwoFactor\SESSION_SETUP ] ?? 0 ) - time() ) / 60 ) );
+	$left    = is_array( $session ) ? (int) ( $session[ TwoFactor\SESSION_SETUP ] ?? 0 ) - time() : 0;
+
+	// No readable session (the fail-closed path) or no time left: no duration is promised.
+	if ( $left < 1 ) {
+		printf(
+			'<div class="notice notice-info"><p>%s</p></div>',
+			esc_html__( 'You are signed in to set up two-factor authentication. This session only lets you change your own two-factor settings and ends soon. When you are done, sign out and sign in again: you will be asked for a code.', 'vip-sso' )
+		);
+
+		return;
+	}
+
+	$minutes = max( 1, (int) ceil( $left / 60 ) );
 
 	printf(
 		'<div class="notice notice-info"><p>%s</p></div>',
@@ -938,7 +956,22 @@ function run_pass_operation( $user_id, $op ) {
 	}
 
 	if ( 'grant' === $op ) {
-		return grant_pass( $user_id, (int) get_current_blog_id(), pass_hours(), $by ) ? 'granted' : 'refused';
+		if ( ! grant_pass( $user_id, (int) get_current_blog_id(), pass_hours(), $by ) ) {
+			return 'refused';
+		}
+
+		// One-use flash for the person who granted it: the notice below shows
+		// only against this, never on a query argument alone.
+		update_user_meta(
+			$by,
+			PASS_FLASH_META,
+			array(
+				'user' => $user_id,
+				'at'   => time(),
+			)
+		);
+
+		return 'granted';
 	}
 
 	if ( 'revoke' === $op ) {
@@ -980,7 +1013,30 @@ function pass_result_notice() {
 		return;
 	}
 
+	if ( 'granted' === $result && ! consume_pass_flash() ) {
+		return;
+	}
+
 	printf( '<div class="notice notice-%1$s"><p>%2$s</p></div>', esc_attr( $messages[ $result ][0] ), esc_html( $messages[ $result ][1] ) );
+}
+
+/**
+ * Take the current user's one-use "setup allowed" flash: true once after a
+ * real grant made in the last few minutes, false for any other request.
+ *
+ * @return bool
+ */
+function consume_pass_flash() {
+	$user_id = (int) get_current_user_id();
+	$flash   = $user_id > 0 ? get_user_meta( $user_id, PASS_FLASH_META, true ) : null;
+
+	if ( ! is_array( $flash ) ) {
+		return false;
+	}
+
+	delete_user_meta( $user_id, PASS_FLASH_META );
+
+	return (int) ( $flash['at'] ?? 0 ) + PASS_FLASH_SECONDS >= time();
 }
 
 
@@ -1129,7 +1185,7 @@ function render_confirm_form_shells() {
  * @param \WP_User $user       The signed-in user.
  * @param string   $key        Provider key.
  * @param string   $form_token Posted form token.
- * @return string `confirmed`, `failed`, `ended`, `unavailable` or `refused`.
+ * @return string `confirmed`, `failed`, `ended`, `wait`, `unavailable` or `refused`.
  */
 function run_confirm( $user, $key, $form_token ) {
 	$providers = confirmable_providers( $user );
@@ -1156,6 +1212,12 @@ function run_confirm( $user, $key, $form_token ) {
 
 	if ( Store\CLAIMED !== $spent ) {
 		return 'refused';
+	}
+
+	// Two Factor is holding this user back after a wrong code: judge nothing
+	// and spend no attempt.
+	if ( TwoFactor\rate_limit_wait( $user ) > 0 ) {
+		return 'wait';
 	}
 
 	$attempt = 0;
@@ -1240,12 +1302,17 @@ function confirm_result_notice() {
 		'confirmed'   => array( 'success', __( 'Authenticator confirmed for this site. Sign out and sign in again: you will be asked for a code.', 'vip-sso' ) ),
 		'failed'      => array( 'error', __( 'That code was not accepted. Try the next code.', 'vip-sso' ) ),
 		'ended'       => array( 'error', __( 'Too many attempts. Sign in again, and ask an administrator to allow setup again.', 'vip-sso' ) ),
+		'wait'        => array( 'error', '' ),
 		'unavailable' => array( 'error', __( 'The code could not be checked right now. Try again in a moment.', 'vip-sso' ) ),
 		'refused'     => array( 'error', __( 'The authenticator was not confirmed. Reload your profile and try again.', 'vip-sso' ) ),
 	);
 
 	if ( ! isset( $messages[ $result ] ) ) {
 		return;
+	}
+
+	if ( 'wait' === $result ) {
+		$messages['wait'][1] = TwoFactor\rate_limit_message( max( 1, TwoFactor\rate_limit_wait( wp_get_current_user() ) ) );
 	}
 
 	printf( '<div class="notice notice-%1$s"><p>%2$s</p></div>', esc_attr( $messages[ $result ][0] ), esc_html( $messages[ $result ][1] ) );

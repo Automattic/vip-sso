@@ -8,6 +8,11 @@
 ### Security
 
 - **The two-factor turn-on time is recorded when the requirement changes, not on first read.** On a network in per-site mode, a site that requires two-factor in `refuse` mode through a constant, `VIP_SSO_CONFIG`, an environment variable or a config source now has its turn-on time recorded on the next request of any kind (front end, admin, cron, CLI, REST), and cleared the same way when such a source moves the site off `refuse` mode or off required. Before, the time was written the first time a sign-in read it, so a person who enrolled a factor on a weaker sibling site first could have it counted. One autoloaded per-site option (`vip_sso_2fa_requirement_fp`) holds the last state; an unchanged request writes nothing. If the write fails, no factor with a trust row counts on that site until the next request records it. Uninstall removes the new option. (PA-vip-sso-221)
+- **A right code right after a wrong one no longer spends an attempt.** While Two Factor is holding a user back after a wrong code, the challenge and the confirm screen check nothing, spend no attempt, keep the sign-in open and say how many seconds to wait (rounded up, from Two Factor's own delay).
+- **"Setup allowed" shows only after a real grant.** The notice is a one-use flash stored for the person who granted the pass (five minutes at most); `?vip_sso_2fa_setup=granted` alone shows nothing.
+- **The setup session notice promises no duration when the session cannot be read.** It says the session "ends soon" instead of "about 1 minute".
+- **The recovery text names an invalid `require_2fa` value.** It says the value is not a recognized on or off value, is ignored, and that the site falls back to the Settings screen option, whose default is off.
+- **One refusal text for every two-factor refusal.** It no longer says whether the account has a factor (RT-P-06). The audit reason is unchanged.
 
 ## 0.18.0 - 2026-12-17
 

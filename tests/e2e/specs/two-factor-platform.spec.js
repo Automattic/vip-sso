@@ -42,7 +42,7 @@ const WEB = 'wordpress';
 const CLI = 'cli';
 const USERNAME = 'admin-sso-user';
 const COMPOSE = path.join( __dirname, '..', 'docker-compose.yml' );
-const UNAVAILABLE = 'Two-factor authentication is required on this site but is not available. Contact the site administrator.';
+const UNAVAILABLE = 'Two-factor authentication is required on this site and this sign-in could not be completed. Contact the site administrator.';
 
 test.describe.configure( { mode: 'serial' } );
 

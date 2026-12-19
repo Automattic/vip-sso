@@ -517,17 +517,15 @@ function refuse_sign_in( $reason, $user_id ) {
 }
 
 /**
- * The refusal text. Nothing about the user beyond the fact itself.
+ * The refusal text: one fixed sentence for every reason, so it does not say
+ * whether the account has a factor or whether Two Factor is there (RT-P-06).
+ * The audit line keeps the reason.
  *
- * @param string $reason `unenrolled` or `unavailable`.
+ * @param string $reason `unenrolled` or `unavailable`; the text is the same.
  * @return string
  */
-function refusal_message( $reason ) {
-	if ( 'unavailable' === $reason ) {
-		return __( 'Two-factor authentication is required on this site but is not available. Contact the site administrator.', 'vip-sso' );
-	}
-
-	return __( 'Two-factor authentication is required on this site and your account has none set up. Ask a site administrator to allow setup.', 'vip-sso' );
+function refusal_message( $reason ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- the reason is part of the signature callers use; the text is deliberately the same for all.
+	return __( 'Two-factor authentication is required on this site and this sign-in could not be completed. Contact the site administrator.', 'vip-sso' );
 }
 
 /**
@@ -851,6 +849,16 @@ function serve_challenge() {
 		$record['form'] = '';
 		update_user_meta( $user->ID, CHALLENGE_META, $record );
 
+		// Two Factor is holding this user back after a wrong code: judge nothing
+		// and spend no attempt, so a typo followed by the right code is not
+		// charged for the wait. The form token above is spent; the fresh one
+		// this render issues keeps the same challenge alive.
+		$wait = rate_limit_wait( $user );
+
+		if ( $wait > 0 ) {
+			return render_challenge( $user, $record, $provider, $accepted, rate_limit_message( $wait ), false );
+		}
+
 		// This challenge's own cap on judged codes (RT-P-04), taken before the
 		// code is judged so parallel requests cannot judge more than the cap.
 		$attempt = take_attempt( $user, $record );
@@ -934,6 +942,46 @@ function claim_form_token( $user, array $record ) {
 		Store\KIND_2FA_FORM,
 		'form|' . (int) $user->ID . '|' . (string) $record['secret'] . '|' . (string) $record['form'],
 		(int) $record['expires'] + 60
+	);
+}
+
+/**
+ * Seconds a user must wait before Two Factor will judge another code: 0 when
+ * not limited. Rounded up, from Two Factor's own delay (time since the last
+ * failure, else the whole delay when a filter decides the limit); at least 1
+ * while limited.
+ *
+ * @param \WP_User $user The user.
+ * @return int
+ */
+function rate_limit_wait( $user ) {
+	if ( ! is_callable( array( 'Two_Factor_Core', 'is_user_rate_limited' ) ) || ! \Two_Factor_Core::is_user_rate_limited( $user ) ) {
+		return 0;
+	}
+
+	$delay = is_callable( array( 'Two_Factor_Core', 'get_user_time_delay' ) ) ? (float) \Two_Factor_Core::get_user_time_delay( $user ) : 0.0;
+	$last  = (int) get_user_meta( $user->ID, defined( 'Two_Factor_Core::USER_RATE_LIMIT_KEY' ) ? \Two_Factor_Core::USER_RATE_LIMIT_KEY : '_two_factor_last_login_failure', true );
+	$left  = $last > 0 ? ( $last + $delay ) - time() : $delay;
+
+	return max( 1, (int) ceil( $left ) );
+}
+
+/**
+ * The wait message shown in the challenge's alert region.
+ *
+ * @param int $seconds Seconds to wait.
+ * @return string
+ */
+function rate_limit_message( $seconds ) {
+	return sprintf(
+		/* translators: %d: seconds to wait before the next code. */
+		_n(
+			'Too many attempts in a short time. Your code was not checked. Wait %d second, then enter a code again.',
+			'Too many attempts in a short time. Your code was not checked. Wait %d seconds, then enter a code again.',
+			(int) $seconds,
+			'vip-sso'
+		),
+		(int) $seconds
 	);
 }
 
