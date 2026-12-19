@@ -1580,10 +1580,56 @@ class TwoFactorSetupTest extends TestCase {
 		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'one use' );
 	}
 
-	public function test_a_refused_result_still_shows_without_a_flash(): void {
-		$_GET['vip_sso_2fa_setup'] = 'refused';
+	public function test_a_refused_result_shows_only_against_a_flash_made_by_a_refusal(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
 
+		$_GET['vip_sso_2fa_setup'] = 'refused';
+		$_GET['user_id']           = self::USER;
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a query argument alone shows nothing (PR-182-06)' );
+
+		$this->assertSame( 'refused', run_pass_operation( self::USER, 'bogus' ) );
+
+		$this->assertSame( 'refused', get_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', true )['result'] ?? '', 'a refused operation leaves a flash' );
 		$this->assertStringContainsString( 'The setup pass was not changed.', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ) );
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'one use' );
+	}
+
+	public function test_a_pass_flash_made_on_one_site_never_shows_on_another_site_of_the_network(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_current_blog'] = 1;
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
+		$this->assertSame( 1, get_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', true )['site'] ?? 0, 'the flash names the site' );
+
+		$_GET['vip_sso_2fa_setup'] = 'granted';
+		$_GET['user_id']           = self::USER;
+		$GLOBALS['__wp_current_blog'] = 2;
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'the same administrator on site 2 sees nothing' );
+
+		$GLOBALS['__wp_current_blog'] = 1;
+
+		$this->assertStringContainsString( 'Setup allowed.', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'the flash survived and serves site 1' );
+	}
+
+	public function test_a_flash_with_no_site_shows_nowhere(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		update_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', [ 'user' => self::USER, 'by' => self::ADMIN, 'result' => 'revoked', 'at' => time() ] );
+
+		$_GET['vip_sso_2fa_setup'] = 'revoked';
+		$_GET['user_id']           = self::USER;
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ) );
 	}
 
 	public function test_the_setup_session_notice_promises_no_duration_on_the_fail_closed_path(): void {

@@ -950,7 +950,7 @@ function serve_challenge() {
 		$wait = rate_limit_wait( $user );
 
 		if ( $wait > 0 ) {
-			return render_challenge( $user, $record, $provider, $accepted, rate_limit_message( $wait ), false );
+			return render_challenge( $user, $record, $provider, $accepted, rate_limit_message(), false );
 		}
 
 		// This challenge's own cap on judged codes (RT-P-04), taken before the
@@ -1061,29 +1061,16 @@ function rate_limit_wait( $user ) {
 }
 
 /**
- * The wait message shown in the challenge's alert region. It names a band, not
- * the seconds: Two Factor's per-user delay grows with the user's recent wrong
- * codes, and whoever holds a challenge should not read that count off it.
+ * The wait message shown in the challenge's alert region. One fixed text, with
+ * no band and no number: Two Factor's per-user delay grows with the user's
+ * recent wrong codes, and whoever holds a challenge, or polls it, should not
+ * read that count or the end of the wait off the wording (PA-vip-sso-232,
+ * PR-182-07).
  *
- * @param int $seconds Seconds to wait.
  * @return string
  */
-function rate_limit_message( $seconds ) {
-	$seconds = (int) $seconds;
-
-	if ( $seconds <= 60 ) {
-		$wait = __( 'a minute', 'vip-sso' );
-	} elseif ( $seconds <= 300 ) {
-		$wait = __( 'a few minutes', 'vip-sso' );
-	} else {
-		$wait = __( 'several minutes', 'vip-sso' );
-	}
-
-	return sprintf(
-		/* translators: %s: how long to wait, such as "a minute" or "a few minutes". */
-		__( 'Too many attempts in a short time. Your code was not checked. Wait %s, then enter a code again.', 'vip-sso' ),
-		$wait
-	);
+function rate_limit_message() {
+	return __( 'Too many attempts. Wait a few minutes and try again.', 'vip-sso' );
 }
 
 /**

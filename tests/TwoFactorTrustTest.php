@@ -923,8 +923,7 @@ class TwoFactorTrustTest extends TestCase {
 		$html = (string) ob_get_clean();
 		$_GET = [];
 
-		$this->assertStringContainsString( 'Your code was not checked.', $html );
-		$this->assertStringContainsString( 'Wait a minute, then enter a code again.', $html );
+		$this->assertStringContainsString( 'Too many attempts. Wait a few minutes and try again.', $html );
 
 		$GLOBALS['__two_factor']['rate_limited'] = [];
 

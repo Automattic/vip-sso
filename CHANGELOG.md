@@ -6,6 +6,12 @@
 
 - **One `enroll` reading no longer moves the two-factor turn-on time.** On a network in per-site mode, a constant, `VIP_SSO_CONFIG` key or environment variable that reads the mode as `enroll` now gets the grace the off reading has: the time is kept, the first reading is recorded in the autoloaded fingerprint (`enroll@<time>`, audit line `two_factor_requirement_enroll_pending`), and the time is cleared only after 24 hours of continuous `enroll`. Reading `refuse` again inside the window keeps the original time, so a factor a sibling site added meanwhile is still refused. A save of the settings screen still clears it at once. Closes the 0.18.2 known issue. (PA-vip-sso-231, V2-01)
 - **The `vip_sso_2fa_secret_metas` filter can no longer map the plugin's own metas.** Any key that starts `_vip_sso_` is dropped after the filter, so mapping the trust row (`_vip_sso_2fa_trust`) no longer recurses to a memory fatal. The other entries still map. (PA-vip-sso-231, V2-02)
+- **The pass notices are bound to the site, and "not changed" is a flash.** The one-use flash behind "Setup allowed", "Setup pass revoked" and "The setup pass was not changed" (`_vip_sso_2fa_setup_flash`) now records the site too, because user meta is shared by the whole network: a flash made on one site never shows on another site of the same administrator. The "not changed" notice no longer shows from `?vip_sso_2fa_setup=refused` alone; a refused grant or revoke writes the flash like the others. A flash with no site, as an older request wrote, shows nowhere. (PA-vip-sso-232, red-team PR-182-06)
+- **The wait text no longer tells how long is left.** A code sent while Two Factor holds the user back, and the confirm screen's wait, now say "Too many attempts. Wait a few minutes and try again." every time. Before, the text changed from "a minute" to "a few minutes" to "several minutes" at 60 and 300 seconds, so polling it showed when the backoff would end. (PA-vip-sso-232, red-team PR-182-07)
+
+### Fixed
+
+- **The elliptic curve certificate warning shows once, only after the save that earned it.** The warning on the SSO identity providers screen came from `vip_sso_idp_warn=ec` in the address, so a typed or shared address could show it. It is now kept for the administrator and the site that saved, shown on the next load of the screen, and gone on reload. An axe check covers the screen with the warning shown. (PA-vip-sso-232, verify 0.18.2 r1 info)
 
 ### Docs
 

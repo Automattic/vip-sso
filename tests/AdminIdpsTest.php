@@ -885,18 +885,47 @@ class AdminIdpsTest extends TestCase {
 		$this->assertSame( array( 'brand-b' ), $this->stored_keys() );
 	}
 
-	public function test_saving_an_elliptic_curve_certificate_saves_it_and_warns_that_sign_in_will_fail(): void {
+	public function test_saving_an_elliptic_curve_certificate_saves_it_and_warns_once_that_sign_in_will_fail(): void {
 		$url = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( 'ec256' ) ) ) );
 
 		$this->assertStringContainsString( 'vip_sso_idp_result=saved', $url );
-		$this->assertStringContainsString( 'vip_sso_idp_warn=ec', $url );
+		$this->assertStringNotContainsString( 'vip_sso_idp_warn', $url, 'the address carries no warning' );
 		$this->assertSame( array( 'brand-b' ), $this->stored_keys(), 'Warn-only: the entry is stored.' );
 
-		$_GET = array( 'vip_sso_idp_result' => 'saved', 'vip_sso_idp_warn' => 'ec' );
+		$_GET = array( 'vip_sso_idp_result' => 'saved' );
 		$html = $this->page();
 
 		$this->assertStringContainsString( 'notice-warning', $html );
 		$this->assertStringContainsString( 'cannot verify ECDSA signatures, so every sign-in through this identity provider will fail', $html );
+		$this->assertStringNotContainsString( 'cannot verify ECDSA', $this->page(), 'a reload shows it no more' );
+	}
+
+	public function test_the_elliptic_curve_warning_never_shows_from_the_address_alone(): void {
+		foreach ( array(
+			array( 'vip_sso_idp_result' => 'saved', 'vip_sso_idp_warn' => 'ec' ),
+			array( 'vip_sso_idp_result' => 'saved' ),
+			array( 'vip_sso_idp_warn' => 'ec' ),
+		) as $get ) {
+			$_GET = $get;
+
+			$this->assertStringNotContainsString( 'ECDSA', $this->page(), http_build_query( $get ) );
+		}
+	}
+
+	public function test_the_elliptic_curve_warning_belongs_to_the_administrator_and_the_site_that_saved(): void {
+		$this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( 'ec256' ) ) ) );
+
+		$_GET = array( 'vip_sso_idp_result' => 'saved' );
+
+		$GLOBALS['__wp_current_blog'] = 3;
+		$this->assertStringNotContainsString( 'ECDSA', $this->page(), 'another site of the network' );
+
+		$GLOBALS['__wp_current_blog']    = 2;
+		$GLOBALS['__wp_current_user_id'] = self::SITE_ADMIN;
+		$this->assertStringNotContainsString( 'ECDSA', $this->page(), 'another administrator' );
+
+		$GLOBALS['__wp_current_user_id'] = self::NET_ADMIN;
+		$this->assertStringContainsString( 'ECDSA', $this->page(), 'the saver, on the site that saved, still has it' );
 	}
 
 	public function test_an_rsa_certificate_saves_with_no_elliptic_curve_warning(): void {
