@@ -90,12 +90,29 @@ const TRUST_META = '_vip_sso_2fa_trust';
 /** Per-site option: when this site entered `refuse` mode with two-factor required (the roll-out cut-off). */
 const REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
 
+/**
+ * Per-site option, autoloaded: the effective requirement state last recorded for this site,
+ * `refuse` (required and in `refuse` mode) or `off`. Compared on every load so a change of
+ * constant, VIP_SSO_CONFIG or environment variable is stamped on the next request (PA-vip-sso-221).
+ */
+const REQUIREMENT_FINGERPRINT_OPTION = 'vip_sso_2fa_requirement_fp';
+
 /** Session keys this feature owns. */
 const SESSION_COMPLETE  = 'vip_saml_2fa';
 const SESSION_SETUP     = 'vip_saml_2fa_setup';
 const SESSION_SETUP_VIA = 'vip_saml_2fa_setup_via';
 const SESSION_PENDING   = 'vip_saml_2fa_pending';
 const SESSION_EXEMPT    = 'vip_saml_2fa_exempt';
+
+/**
+ * Session key: the factor a Two Factor-only login passed with, written while it
+ * was a factor this site counted and was being removed (a reset), so the
+ * re-enable that follows is judged on this record and not on the live list.
+ */
+const SESSION_COUNTED = 'vip_saml_2fa_counted';
+
+/** How long a SESSION_COUNTED record stands, in seconds. */
+const COUNTED_RECORD_TTL = 3600;
 
 /**
  * Register the hooks. Called from WPVIP\SSO\bootstrap() so a test that loads
@@ -107,8 +124,11 @@ function bootstrap() {
 	add_action( 'login_form_' . CHALLENGE_ACTION, __NAMESPACE__ . '\\handle_challenge' );
 	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
 	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
+	// First thing on every request kind (front end, admin, cron, CLI, REST), before any sign-in can read the time.
+	add_action( 'init', __NAMESPACE__ . '\\sync_requirement', 0 );
 	add_action( 'add_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_added', 10, 2 );
 	add_action( 'update_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_updated', 10, 2 );
+	add_action( 'admin_notices', __NAMESPACE__ . '\\untrusted_enrollment_notice' );
 }
 
 // --- Settings ----------------------------------------------------------------
@@ -508,17 +528,15 @@ function refuse_sign_in( $reason, $user_id ) {
 }
 
 /**
- * The refusal text. Nothing about the user beyond the fact itself.
+ * The refusal text: one fixed sentence for every reason, so it does not say
+ * whether the account has a factor or whether Two Factor is there (RT-P-06).
+ * The audit line keeps the reason.
  *
- * @param string $reason `unenrolled` or `unavailable`.
+ * @param string $reason `unenrolled` or `unavailable`; the text is the same.
  * @return string
  */
-function refusal_message( $reason ) {
-	if ( 'unavailable' === $reason ) {
-		return __( 'Two-factor authentication is required on this site but is not available. Contact the site administrator.', 'vip-sso' );
-	}
-
-	return __( 'Two-factor authentication is required on this site and your account has none set up. Ask a site administrator to allow setup.', 'vip-sso' );
+function refusal_message( $reason ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- the reason is part of the signature callers use; the text is deliberately the same for all.
+	return __( 'Two-factor authentication is required on this site and this sign-in could not be completed. Contact the site administrator.', 'vip-sso' );
 }
 
 /**
@@ -842,6 +860,16 @@ function serve_challenge() {
 		$record['form'] = '';
 		update_user_meta( $user->ID, CHALLENGE_META, $record );
 
+		// Two Factor is holding this user back after a wrong code: judge nothing
+		// and spend no attempt, so a typo followed by the right code is not
+		// charged for the wait. The form token above is spent; the fresh one
+		// this render issues keeps the same challenge alive.
+		$wait = rate_limit_wait( $user );
+
+		if ( $wait > 0 ) {
+			return render_challenge( $user, $record, $provider, $accepted, rate_limit_message( $wait ), false );
+		}
+
 		// This challenge's own cap on judged codes (RT-P-04), taken before the
 		// code is judged so parallel requests cannot judge more than the cap.
 		$attempt = take_attempt( $user, $record );
@@ -925,6 +953,46 @@ function claim_form_token( $user, array $record ) {
 		Store\KIND_2FA_FORM,
 		'form|' . (int) $user->ID . '|' . (string) $record['secret'] . '|' . (string) $record['form'],
 		(int) $record['expires'] + 60
+	);
+}
+
+/**
+ * Seconds a user must wait before Two Factor will judge another code: 0 when
+ * not limited. Rounded up, from Two Factor's own delay (time since the last
+ * failure, else the whole delay when a filter decides the limit); at least 1
+ * while limited.
+ *
+ * @param \WP_User $user The user.
+ * @return int
+ */
+function rate_limit_wait( $user ) {
+	if ( ! is_callable( array( 'Two_Factor_Core', 'is_user_rate_limited' ) ) || ! \Two_Factor_Core::is_user_rate_limited( $user ) ) {
+		return 0;
+	}
+
+	$delay = is_callable( array( 'Two_Factor_Core', 'get_user_time_delay' ) ) ? (float) \Two_Factor_Core::get_user_time_delay( $user ) : 0.0;
+	$last  = (int) get_user_meta( $user->ID, defined( 'Two_Factor_Core::USER_RATE_LIMIT_KEY' ) ? \Two_Factor_Core::USER_RATE_LIMIT_KEY : '_two_factor_last_login_failure', true );
+	$left  = $last > 0 ? ( $last + $delay ) - time() : $delay;
+
+	return max( 1, (int) ceil( $left ) );
+}
+
+/**
+ * The wait message shown in the challenge's alert region.
+ *
+ * @param int $seconds Seconds to wait.
+ * @return string
+ */
+function rate_limit_message( $seconds ) {
+	return sprintf(
+		/* translators: %d: seconds to wait before the next code. */
+		_n(
+			'Too many attempts in a short time. Your code was not checked. Wait %d second, then enter a code again.',
+			'Too many attempts in a short time. Your code was not checked. Wait %d seconds, then enter a code again.',
+			(int) $seconds,
+			'vip-sso'
+		),
+		(int) $seconds
 	);
 }
 
@@ -1256,32 +1324,64 @@ function tracking_trust() {
  * line: a provider enabled before it counts (provider_counts_here()). Turning
  * the requirement on in `enroll` mode does not start it, and neither does
  * leaving `refuse` and coming back: the time is the moment `required()` and
- * `unenrolled_mode() === 'refuse'` last became true together. The settings
- * screen records and clears it (note_requirement_change()); a constant,
- * VIP_SSO_CONFIG key or environment variable has no save event, so the first
- * time this site is seen in that state is recorded here, once (add_option
- * never overwrites, so the first writer wins).
+ * `unenrolled_mode() === 'refuse'` last became true together. It is recorded
+ * and cleared when the effective requirement changes, whatever the source: the
+ * settings screen on save (note_requirement_change()), and a constant,
+ * VIP_SSO_CONFIG key or environment variable on the next request of any kind
+ * (sync_requirement(), PA-vip-sso-221). This is a plain read and never
+ * writes: a time first recorded during someone's own sign-in would land after
+ * a factor they enrolled on a weaker sibling. A missing time (a failed write)
+ * reads as 0, so no row-bearing provider counts here until it is recorded.
  *
  * The option keeps its pre-release name (`vip_sso_2fa_required_since`).
  *
  * @return int
  */
 function required_since() {
-	$since = (int) get_option( REQUIRED_SINCE_OPTION, 0 );
+	return max( 0, (int) get_option( REQUIRED_SINCE_OPTION, 0 ) );
+}
 
-	if ( $since > 0 ) {
-		return $since;
+/**
+ * The effective requirement state for the fingerprint: `refuse` when this
+ * site is required and in `refuse` mode, else `off`.
+ *
+ * @return string
+ */
+function requirement_state() {
+	return ( required() && 'refuse' === unenrolled_mode() ) ? 'refuse' : 'off';
+}
+
+/**
+ * Record or clear the turn-on time when the effective requirement differs
+ * from the one last recorded (per-site mode only). One autoloaded read on an
+ * unchanged request and no write. The time is written first and the
+ * fingerprint second, so a failed write is retried on the next request;
+ * add_option never overwrites, so a racing request cannot move the time.
+ *
+ * @param bool $force Judge and write whatever the fingerprint says (a settings save).
+ */
+function sync_requirement( $force = false ) {
+	if ( ! tracks_enrollment() ) {
+		return;
 	}
 
-	if ( ! required() || 'refuse' !== unenrolled_mode() ) {
-		return 0;
+	$state = requirement_state();
+
+	if ( true !== $force && get_option( REQUIREMENT_FINGERPRINT_OPTION, '' ) === $state ) {
+		return;
 	}
 
-	$now = time();
+	if ( 'refuse' === $state ) {
+		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
 
-	add_option( REQUIRED_SINCE_OPTION, $now, '', 'no' );
+		if ( (int) get_option( REQUIRED_SINCE_OPTION, 0 ) < 1 ) {
+			return; // Not recorded: retry on the next request; trust stays closed meanwhile.
+		}
+	} else {
+		delete_option( REQUIRED_SINCE_OPTION );
+	}
 
-	return max( 1, (int) get_option( REQUIRED_SINCE_OPTION, $now ) );
+	update_option( REQUIREMENT_FINGERPRINT_OPTION, $state, true );
 }
 
 /**
@@ -1314,15 +1414,7 @@ function note_settings_updated( $old = null, $updated = null ) { // phpcs:ignore
  * so they count; enrollments made on a weaker sibling after it do not.
  */
 function note_requirement_change() {
-	if ( ! tracks_enrollment() ) {
-		return;
-	}
-
-	if ( required() && 'refuse' === unenrolled_mode() ) {
-		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
-	} else {
-		delete_option( REQUIRED_SINCE_OPTION );
-	}
+	sync_requirement( true );
 }
 
 /**
@@ -1501,6 +1593,11 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	$removed = array_diff( $old, $new );
 	$sites   = $added ? enrollment_trusted_sites() : array();
 
+	// Before the removal is recorded: the live list still holds what is being removed.
+	if ( $removed && ! $added ) {
+		record_counted_removal( $user_id, $removed );
+	}
+
 	foreach ( $removed as $gone ) {
 		trust_forget( $user_id, $gone );
 	}
@@ -1509,7 +1606,125 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 		trust_reset( $user_id, $key, $sites );
 	}
 
+	if ( $added && ! $sites && tracking_trust() ) {
+		note_untrusted_enrollment( $user_id, $added );
+	}
+
 	return $check;
+}
+
+/**
+ * Record, on the session behind this request, the factor it passed with when
+ * that factor is being removed and this site counted it. Two Factor's reset
+ * removes the provider and enables it again in a second write; by then the
+ * live list no longer holds it, so the second write is judged on this record
+ * (enrollment_trusted_sites()). Written only for the user's own session, only
+ * for a Two Factor-only login (a session of this plugin's challenge carries its
+ * own record), only for a provider this site counted at this moment, and for
+ * this site: nothing a session could not already do before the removal.
+ *
+ * @param int      $user_id User ID.
+ * @param string[] $removed Provider keys being removed.
+ */
+function record_counted_removal( $user_id, array $removed ) {
+	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array();
+	$own    = (int) get_current_user_id();
+	$actor  = $own === (int) $user_id ? get_userdata( $user_id ) : false;
+
+	if ( ! $actor || ! $tokens || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return;
+	}
+
+	$counted = array_intersect( $removed, challenge_providers( $actor ) );
+
+	if ( ! $counted ) {
+		return;
+	}
+
+	$site    = (int) get_current_blog_id();
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		$session = '' === (string) $token ? null : $manager->get( (string) $token );
+
+		if ( ! is_array( $session ) || ! empty( $session[ SESSION_COMPLETE ] ) || empty( $session['two-factor-login'] ) || ( isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] !== $site ) ) {
+			continue;
+		}
+
+		$provider = (string) ( $session['two-factor-provider'] ?? '' );
+
+		if ( '' === $provider || ! in_array( $provider, $counted, true ) ) {
+			continue;
+		}
+
+		$session[ SESSION_COUNTED ] = array(
+			'site'     => $site,
+			'provider' => $provider,
+			'until'    => time() + COUNTED_RECORD_TTL,
+		);
+
+		$manager->update( (string) $token, $session );
+	}
+}
+
+/**
+ * Whether a session's SESSION_COUNTED record covers the factor it passed with,
+ * on this site, still within its time.
+ *
+ * @param array $session The session.
+ * @return bool
+ */
+function counted_record_stands( array $session ) {
+	$record = $session[ SESSION_COUNTED ] ?? null;
+
+	return is_array( $record )
+		&& (int) ( $record['site'] ?? 0 ) === (int) get_current_blog_id()
+		&& (int) ( $record['until'] ?? 0 ) >= time()
+		&& '' !== (string) ( $record['provider'] ?? '' )
+		&& (string) ( $session['two-factor-provider'] ?? '' ) === (string) $record['provider'];
+}
+
+/**
+ * A provider was enabled on a site that holds providers to the trust rule and
+ * no session record proves this site counts it: say so, once, so the user is
+ * not left with a silent untrusted factor. An audit line, and a notice on the
+ * user's next admin screen.
+ *
+ * @param int      $user_id User ID.
+ * @param string[] $added   Provider keys enabled.
+ */
+function note_untrusted_enrollment( $user_id, array $added ) {
+	$site = (int) get_current_blog_id();
+
+	log_event(
+		'two_factor_enrollment_untrusted',
+		array(
+			'user_id'   => (int) $user_id,
+			'site_id'   => $site,
+			'providers' => array_values( $added ),
+		)
+	);
+
+	set_transient( 'vip_sso_2fa_untrusted_' . (int) $user_id, 1, DAY_IN_SECONDS );
+}
+
+/**
+ * Action callback for `admin_notices`: the one-time explanation left by
+ * note_untrusted_enrollment().
+ */
+function untrusted_enrollment_notice() {
+	$user_id = (int) get_current_user_id();
+
+	if ( ! $user_id || ! get_transient( 'vip_sso_2fa_untrusted_' . $user_id ) ) {
+		return;
+	}
+
+	delete_transient( 'vip_sso_2fa_untrusted_' . $user_id );
+
+	printf(
+		'<div class="notice notice-warning"><p>%s</p></div>',
+		esc_html__( 'The authenticator you just set up is not counted by this site yet, because this session cannot show it was set up where this site trusts it. Ask an administrator to allow setup for you, sign in again, and confirm it on your profile.', 'vip-sso' )
+	);
 }
 
 /**
@@ -1563,23 +1778,29 @@ function enrollment_trusted_sites() {
 			return array();
 		}
 
+		// An administrator's pass for this site grants it: a factor added in that
+		// session is trusted here whatever factor the session revalidated with
+		// (R4-06). The site must be recorded on the session (fails closed
+		// without it); the pass never reaches a sibling.
+		if ( ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time() && 'pass' === ( $session[ SESSION_SETUP_VIA ] ?? '' ) && isset( $session['vip_saml_site'] ) ) {
+			continue;
+		}
+
 		// Two Factor's own login (no record of what this site counted): judged on
-		// the enabled list, so a code from an untrusted provider proves nothing.
+		// the enabled list, or on the record a reset left on the session
+		// (record_counted_removal()), so a code from an untrusted provider
+		// proves nothing.
 		if ( \WPVIP\SSO\TwoFactorSetup\session_passed_a_counted_factor( $session ) ) {
 			if ( null === $counted ) {
 				$actor   = get_userdata( $user_id );
 				$counted = $actor ? challenge_providers( $actor ) : array();
 			}
 
-			if ( in_array( (string) ( $session['two-factor-provider'] ?? '' ), $counted, true ) ) {
+			if ( in_array( (string) ( $session['two-factor-provider'] ?? '' ), $counted, true ) || counted_record_stands( $session ) ) {
 				continue;
 			}
 
 			return array();
-		}
-
-		if ( ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time() && 'pass' === ( $session[ SESSION_SETUP_VIA ] ?? '' ) ) {
-			continue;
 		}
 
 		return array();

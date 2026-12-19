@@ -391,6 +391,104 @@ class BindingScopeAfterIdpRemovalTest extends TestCase {
 		$this->assertSame( '', removed_idp_key( $entity_b ) );
 	}
 
+	public function test_the_unlocked_add_path_reads_the_registry_fresh_from_the_primary_and_merges(): void {
+		$stub = new class() extends VIP_SSO_Test_Store_Wpdb {
+			/** @var int Times the primary was asked for. */
+			public $pinned = 0;
+
+			public function send_reads_to_masters() {
+				++$this->pinned;
+			}
+		};
+
+		$GLOBALS['wpdb'] = $stub;
+
+		// Another request holds the lock for the whole add, so the add path writes without it.
+		$stub->seed_replay( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK, 'bound-idps', time() + 30 );
+
+		// A lock holder's entry that this request's cached copy does not have yet.
+		$entity_c = 'https://idp-c.corp.example/realm';
+		$stub->interleave(
+			'store:insert_replay:after',
+			static function () use ( $entity_c ) {
+				$GLOBALS['__wp_options']['vip_sso_idp_bound'] = array(
+					$entity_c => array(
+						'key' => 'brand-c',
+						'at'  => time(),
+					),
+				);
+			}
+		);
+
+		$entity_b = $this->bound_under_brand_b();
+
+		$this->assertGreaterThan( 0, $stub->pinned, 'the unlocked write read from the primary first' );
+		$this->assertNotNull( $stub->replay_row( \WPVIP\SSO\Store\KIND_REGISTRY_LOCK, 'bound-idps' ), 'the lock was never ours' );
+
+		$stored = \WPVIP\SSO\Identity\bound_idp_registry( true );
+
+		$this->assertSame( 'brand-b', $stored[ $entity_b ]['key'], 'the add was written' );
+		$this->assertArrayHasKey( $entity_c, $stored, 'merged into the fresh read, never a stale copy' );
+	}
+
+	public function test_a_loaded_idp_is_dropped_from_the_unloaded_answer_and_an_unloaded_one_is_not(): void {
+		$entity_b = $this->bound_under_brand_b();
+
+		$this->assertSame( 'brand-b', \WPVIP\SSO\Identity\bound_idp_registry( true )[ $entity_b ]['key'], 'remembered' );
+		$this->assertArrayNotHasKey( $entity_b, unloaded_bound_idps(), 'loaded again: not in the answer' );
+
+		VIP_SSO_Test_Idps::store( array() );
+		Idps\reset_request_state();
+		unloaded_bound_idps( true );
+
+		$this->assertSame( array( $entity_b => 'brand-b' ), unloaded_bound_idps(), 'unloaded: in the answer' );
+
+		VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'email_domains' => array( self::DOM_B ) ) ) ) );
+		Idps\reset_request_state();
+		unloaded_bound_idps( true );
+
+		$this->assertSame( array(), unloaded_bound_idps(), 'loaded again: dropped, and the registry entry is kept' );
+		$this->assertArrayHasKey( $entity_b, \WPVIP\SSO\Identity\bound_idp_registry( true ) );
+	}
+
+	public function test_the_rebuilt_answer_after_a_lookup_leaves_out_a_loaded_idp_and_the_forgotten_one(): void {
+		$entity_b = $this->bound_under_brand_b();
+		$entity_x = 'https://idp-x.corp.example/realm';
+
+		// A remembered, unloaded IdP whose recheck is due, next to loaded brand-b (V1-04: reaches the rebuild branch).
+		$registry              = \WPVIP\SSO\Identity\bound_idp_registry( true );
+		$registry[ $entity_x ] = array(
+			'key' => 'brand-x',
+			'at'  => time() - 7200,
+		);
+		\WPVIP\SSO\Identity\store_bound_idp_registry( $registry );
+		reset_request_state();
+
+		$this->assertArrayHasKey( $entity_b, \WPVIP\SSO\Identity\bound_idp_registry( true ), 'brand-b is in the registry, loaded' );
+
+		// Another request writes a third entry while the lookup runs; the rebuilt answer reads the registry as written.
+		$GLOBALS['wpdb']->interleave(
+			'store:meta_holder:after',
+			static function () {
+				$fresh                                         = \WPVIP\SSO\Identity\bound_idp_registry( true );
+				$fresh['https://idp-y.corp.example/realm']     = array(
+					'key' => 'brand-y',
+					'at'  => time(),
+				);
+				\WPVIP\SSO\Identity\store_bound_idp_registry( $fresh );
+			}
+		);
+
+		unloaded_bound_idps( true );
+
+		$answer = unloaded_bound_idps();
+
+		$this->assertCount( 1, $this->holder_lookups(), 'the due entry was looked up, so the answer was rebuilt' );
+		$this->assertArrayNotHasKey( $entity_b, $answer, 'a loaded IdP is not in the rebuilt answer' );
+		$this->assertArrayNotHasKey( $entity_x, $answer, 'the forgotten IdP is not in it' );
+		$this->assertSame( array( 'https://idp-y.corp.example/realm' => 'brand-y' ), $answer, 'the entry another request added meanwhile counts' );
+	}
+
 	/** @return array<int,string> Holder lookups by their position in $queries. */
 	private function holder_lookups_at( array $queries ): array {
 		return array_filter( $queries, static fn( $sql ) => 0 === strpos( $sql, 'SELECT 1 FROM' ) );

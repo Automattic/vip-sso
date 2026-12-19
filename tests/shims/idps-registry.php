@@ -36,6 +36,33 @@ final class VIP_SSO_Test_Idps {
 		return self::$certs[ $index ];
 	}
 
+	/**
+	 * A self-signed certificate with a key of a given kind, generated in the
+	 * test (no private key is committed or returned): `rsa1024`, `rsa2048`,
+	 * `ec256`, `ec224` or `dsa`.
+	 */
+	public static function cert_with_key( string $kind ): string {
+		static $made = array();
+
+		if ( ! isset( $made[ $kind ] ) ) {
+			$options = array(
+				'rsa1024' => array( 'private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 1024 ),
+				'rsa2048' => array( 'private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048 ),
+				'ec256'   => array( 'private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1' ),
+				'ec224'   => array( 'private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'secp224r1' ),
+				'dsa'     => array( 'private_key_type' => OPENSSL_KEYTYPE_DSA, 'private_key_bits' => 2048 ),
+			)[ $kind ];
+			$pkey    = openssl_pkey_new( $options );
+			$x509    = openssl_csr_sign( openssl_csr_new( array( 'CN' => 'unit-test-' . $kind ), $pkey, array_intersect_key( $options, array( 'private_key_bits' => 1 ) ) ), null, $pkey, 3650, array( 'digest_alg' => 'sha256' ) );
+
+			openssl_x509_export( $x509, $pem );
+
+			$made[ $kind ] = $pem;
+		}
+
+		return $made[ $kind ];
+	}
+
 	public static function entity_id( string $key ): string {
 		return 'https://idp-' . $key . '.example.test/entity';
 	}

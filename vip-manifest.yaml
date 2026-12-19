@@ -219,7 +219,7 @@ runtime_config:
       help: Extra hosts sign-in may hand off to, besides the network's own sites.
 
 release:
-  plugin_version: 0.18.0
+  plugin_version: 0.18.1
   version_strategy: latest
   migration_required: false
-  changelog: Adds up to 9 additional identity providers next to the primary one, each with its own certificates, email domains and role map, chosen on the login screen or a chooser page. Nothing changes on a site that adds none.
+  changelog: Patch release with two-factor and additional identity provider fixes (certificate fingerprints, a certificate key size floor, new preflight warnings). Nothing changes on a site that uses neither, except the new preflight warnings.

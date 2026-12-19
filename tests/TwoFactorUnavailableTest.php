@@ -136,7 +136,8 @@ class TwoFactorUnavailableTest extends TestCase {
 			$this->fail( 'expected a refusal' );
 		} catch ( RuntimeException $e ) {
 			$this->assertSame( 403, $e->getCode() );
-			$this->assertStringContainsString( 'not available', $e->getMessage() );
+			$this->assertStringContainsString( 'this sign-in could not be completed', $e->getMessage() );
+			$this->assertStringNotContainsString( 'not available', $e->getMessage(), 'the refusal text no longer names the reason (RT-P-06); the audit line keeps it' );
 		}
 
 		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'] );
@@ -175,7 +176,8 @@ class TwoFactorUnavailableTest extends TestCase {
 		$response = serve_challenge();
 
 		$this->assertSame( 403, $response['status'] );
-		$this->assertStringContainsString( 'not available', $response['html'] );
+		$this->assertStringContainsString( 'this sign-in could not be completed', $response['html'] );
+		$this->assertStringNotContainsString( 'not available', $response['html'] );
 		$this->assertSame( '', get_user_meta( 10, '_vip_sso_2fa_challenge', true ) );
 	}
 }

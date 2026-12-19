@@ -113,6 +113,10 @@ const REPLAY_STORE_QUERIES = 1;
 // may add to a single site, with no additional IdP stored or with the maximum; the multi-IdP test below pins it.
 // On a network the list is primed with the other network options, so the multisite budget does not move.
 const IDPS_LIST_QUERIES = 1;
+// (0.18.1, PA-vip-sso-225): with an additional IdP loaded, the idps check makes one bounded read (at most 5000 rows of the
+// bound-IdP meta key) (accounts bound under an entity ID nothing has). It runs only when an additional IdP is loaded and
+// not with per-site configs, so a site with none, and every budget scenario that loads none, sees no new query.
+const IDPS_STALE_BINDING_QUERIES = 1;
 const SINGLE_SITE_TOTAL_QUERIES = 20 + 4 + REPLAY_STORE_QUERIES + IDPS_LIST_QUERIES;
 // The identity_binding check's own statements, each by what only it runs:
 // the single-site role query (a join on the capabilities key) and the store's
@@ -127,6 +131,8 @@ const BINDING_QUERY = new RegExp( [
 	'\\bFROM \\S*blogs\\s+WHERE site_id = \\d+\\s+ORDER BY \\S*blog_id ASC\\s+LIMIT (?:\\d+,\\s*)?\\d+\\b',
 	'\\bCOUNT\\(\\*\\) FROM \\S*blogs\\b',
 	'\\bFROM \\S*users\\s+WHERE 1=1 AND user_login IN \\(',
+	// PA-vip-sso-225: the idps check's capped stale-binding read, only with an additional IdP loaded.
+	'^SELECT COUNT\\(\\*\\) AS scanned, COALESCE\\( SUM\\( INSTR\\(',
 ].join( '|' ) );
 const otherUserTableQueries = ( m ) => m.user_or_site_table_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) );
 
@@ -287,7 +293,7 @@ test.describe( 'wp vip-sso preflight', () => {
 		expect( m.switch ).toBe( 0 );
 	} );
 
-	test( 'NFR (0.18.0): a single site with additional IdPs stored costs at most one query more than the same site with none, and no blog switch', async ( { request } ) => {
+	test( 'NFR (0.18.0): a single site with additional IdPs stored costs at most two queries more than the same site with none (the list and the capped stale-binding read), and no blog switch', async ( { request } ) => {
 		const run = () => {
 			const r = wpSplit( MULTIIDP_CLI, `--exec='${ METRICS_EXEC }' vip-sso preflight --format=json` );
 			expect( r.code, r.stderr ).toBeLessThanOrEqual( 1 );
@@ -302,10 +308,10 @@ test.describe( 'wp vip-sso preflight', () => {
 		try {
 			const several = run();
 
-			expect( several.queries - none.queries, 'the list read is at most one query' ).toBeLessThanOrEqual( IDPS_LIST_QUERIES );
-			expect( several.queries ).toBeLessThanOrEqual( SINGLE_SITE_TOTAL_QUERIES );
-			expect( otherUserTableQueries( several ), 'no user/usermeta/site table query beyond the identity_binding check' ).toEqual( [] );
-			expect( several.user_or_site_table_queries.length, 'the user queries do not grow with an additional IdP' ).toBeLessThanOrEqual( none.user_or_site_table_queries.length );
+			expect( several.queries - none.queries, 'the list read plus the capped stale-binding read (PA-vip-sso-225)' ).toBeLessThanOrEqual( IDPS_LIST_QUERIES + IDPS_STALE_BINDING_QUERIES );
+			expect( several.queries ).toBeLessThanOrEqual( SINGLE_SITE_TOTAL_QUERIES + IDPS_STALE_BINDING_QUERIES );
+			expect( otherUserTableQueries( several ), 'no user/usermeta/site table query beyond the identity_binding check and the stale-binding read' ).toEqual( [] );
+			expect( several.user_or_site_table_queries.length, 'the user queries grow by the stale-binding read only' ).toBeLessThanOrEqual( none.user_or_site_table_queries.length + IDPS_STALE_BINDING_QUERIES );
 			expect( several.http, 'no outbound HTTP' ).toEqual( [] );
 			expect( several.switch ).toBe( 0 );
 		} finally {

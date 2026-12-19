@@ -13,7 +13,8 @@
  *   the `update_user_metadata` filter fires before the write, so a test sets
  *   this list AFTER its update_user_meta() call, never before (R4-01);
  * - `codes`: provider key => the code that passes;
- * - `rate_limited`: user IDs process_provider() answers "too fast" for;
+ * - `rate_limited`: user IDs is_user_rate_limited() is true for and process_provider() answers "too fast" for;
+ *   `delay`: what get_user_time_delay() answers (default 30);
  * - `processed`: every process_provider() call, as array( key, user ID, is_post ).
  *
  * wp_set_auth_cookie() follows core's order (session created, `set_auth_cookie`
@@ -77,6 +78,16 @@ if ( empty( $GLOBALS['__two_factor_no_class'] ) && ! class_exists( 'Two_Factor_C
 			if ( (int) get_user_meta( $user->ID, self::USER_RATE_LIMIT_KEY, true ) ) {
 				echo '<div id="login_notice" class="message">WARNING: failed sign-ins</div>';
 			}
+		}
+
+		/** Only the users a test lists in `rate_limited`; the real one also counts time since the last failure. */
+		public static function is_user_rate_limited( $user ) {
+			return in_array( $user->ID, $GLOBALS['__two_factor']['rate_limited'] ?? [], true );
+		}
+
+		/** Seconds of the backoff: `delay` (default 30; a float is allowed). */
+		public static function get_user_time_delay( $user ) {
+			return $GLOBALS['__two_factor']['delay'] ?? 30;
 		}
 
 		public static function process_provider( $provider, $user, $is_post_request ) {

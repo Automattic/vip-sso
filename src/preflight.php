@@ -50,6 +50,7 @@ use function WPVIP\SSO\Census\is_stale;
 use function WPVIP\SSO\Census\needs_recount;
 use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
+use function WPVIP\SSO\Identity\bound_idp_registry;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\operator_named_certs;
 use function WPVIP\SSO\Identity\loaded_entity_ids;
@@ -57,6 +58,7 @@ use function WPVIP\SSO\Identity\per_site_mode;
 use function WPVIP\SSO\Identity\unloaded_bound_idps;
 use function WPVIP\SSO\Idps\all as idps_all;
 use function WPVIP\SSO\Idps\primary as idps_primary;
+use function WPVIP\SSO\Idps\primary_filter_entity_ids as idps_primary_filter_entity_ids;
 use function WPVIP\SSO\Idps\rejected as idps_rejected;
 use function WPVIP\SSO\Idps\source as idps_source;
 use function WPVIP\SSO\Idps\stored as idps_stored;
@@ -71,6 +73,7 @@ use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sign_in_start_client_budget;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\SpKey\inspect as sp_key_inspect;
+use function WPVIP\SSO\Store\meta_values_outside;
 use function WPVIP\SSO\Store\network_options_to_prime as store_network_options_to_prime;
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
@@ -103,6 +106,7 @@ use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\Idps\OPTION as IDPS_OPTION;
 use const WPVIP\SSO\Idps\PRIMARY as PRIMARY_IDP;
+use const WPVIP\SSO\Security\NAME_ID_IDP_META_KEY;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS;
@@ -3746,6 +3750,18 @@ function two_factor_recovery_text() {
 
 	$kill = 'turn on the kill switch (WPVIP_SSO_KILL_SWITCH set to true in the VIP Dashboard), which always works.';
 
+	// An unrecognized value is ignored: the requirement then comes from the
+	// saved Settings option, and from the default (off) when none is saved.
+	$raw = null === $source ? null : env( 'VIP_SAML_REQUIRE_2FA' );
+
+	if ( null !== $raw && null === parse_flag( $raw ) ) {
+		return sprintf(
+			'correct or remove the invalid value in %s (it is not a recognized on or off value, so it is ignored and the site falls back to the Settings screen option, whose default is off), or %s',
+			$source,
+			$kill
+		);
+	}
+
 	if ( null !== $source && ( 0 === strpos( $source, 'VIP_SSO_CONFIG[' ) || defined( 'VIP_SAML_REQUIRE_2FA' ) ) ) {
 		return sprintf(
 			'turn it off in %s, which decides the setting (the WPVIP_SSO_REQUIRE_2FA environment variable cannot override it), or %s',
@@ -3879,6 +3895,7 @@ const IDP_REJECTION_REASONS = array(
 	'sso_url'             => 'its sign-in URL is not https',
 	'slo_url'             => 'its logout URL is not https',
 	'certs'               => 'its signing certificates are missing, more than two, or do not parse',
+	'cert_key'            => 'a signing certificate has a key below the minimum (RSA 2048 bits, elliptic curve 256 bits; DSA is not accepted)',
 	'domains'             => 'its email domains are missing or not plain lowercase domain names',
 	'sites'               => 'its site list is not a list of site IDs',
 	'field'               => 'a text field is too long or has control characters',
@@ -3892,6 +3909,45 @@ const IDP_REJECTION_REASONS = array(
  */
 function loaded_additional_idps() {
 	return array_diff_key( idps_all(), array( PRIMARY_IDP => true ) );
+}
+
+/** The most accounts the stale-binding warning counts; a larger answer is shown as "N or more" (PA-vip-sso-225). */
+const STALE_BINDING_CAP = 25;
+
+/** The most binding rows the stale-binding read examines, so its cost does not grow with the number of bound accounts. */
+const STALE_BINDING_SCAN = 5000;
+
+/**
+ * Accounts bound under an entity ID that is neither the primary's now, nor any
+ * loaded or stored additional identity provider's, nor one the bound-IdP
+ * registry remembers (VAL-I10: a primary whose entity ID changed after accounts
+ * were bound to it; with an additional IdP loaded, binding is scoped to the IdP
+ * it was made under, so they are locked out). One capped, indexed statement
+ * (Store\meta_values_outside()), run only when an additional identity provider
+ * is loaded. Null when it cannot be judged: per-site configs (each site has its
+ * own primary and the bindings are network-wide), a primary whose entity ID is
+ * not known here (a metadata filter supplies it), or a failed read.
+ *
+ * @return array{found: int, scanned: int, truncated: bool}|null As Store\meta_values_outside().
+ */
+function stale_primary_bindings() {
+	if ( per_site_mode() ) {
+		return null;
+	}
+
+	$primary = idps_primary();
+	$known   = array_merge( array( (string) ( $primary['entity_id'] ?? '' ) ), array_map( 'strval', (array) ( $primary['entity_ids'] ?? array() ) ), loaded_entity_ids(), array_map( 'strval', array_keys( bound_idp_registry() ) ) );
+
+	foreach ( idps_stored() as $entry ) {
+		$known[] = (string) ( $entry['entity_id'] ?? '' );
+	}
+
+	// No entity ID for the primary means the check cannot tell its bindings from stale ones.
+	if ( '' === (string) ( $primary['entity_id'] ?? '' ) && array() === (array) ( $primary['entity_ids'] ?? array() ) ) {
+		return null;
+	}
+
+	return meta_values_outside( NAME_ID_IDP_META_KEY, array_values( array_filter( $known, 'strlen' ) ), STALE_BINDING_SCAN );
 }
 
 /**
@@ -3930,7 +3986,7 @@ function check_idps() {
 	// in its metadata) takes the primary's responses by Issuer and fails them on
 	// signature. The registry refuses it at load when enabled; a disabled one
 	// would collide the moment it is enabled, so it is named here too.
-	$primary_ids = (array) ( idps_primary()['entity_ids'] ?? array() );
+	$primary_ids = array_merge( (array) ( idps_primary()['entity_ids'] ?? array() ), idps_primary_filter_entity_ids() );
 
 	foreach ( $stored as $entry ) {
 		if ( in_array( $entry['entity_id'], $primary_ids, true ) ) {
@@ -3956,22 +4012,45 @@ function check_idps() {
 		if ( $downgrades ) {
 			$warns[] = sprintf( '%s is on, and a security downgrade applies to every identity provider, not only the one that needed it: %d additional identity provider(s) are trusted on these terms too.', implode( ', ', $downgrades ), count( $loaded ) );
 		}
+
+		// PA-vip-sso-225: with 2 or more identity providers loaded and no start record kept, any of them can post a response the site did not ask for.
+		if ( ! rejects_unsolicited() ) {
+			$warns[] = sprintf( 'VIP_SAML_REJECT_UNSOLICITED is off and %d identity providers are loaded (the primary and %d additional), so any of them can post a response to a sign-in this site never started, and the site accepts it. Turn VIP_SAML_REJECT_UNSOLICITED on, unless a site depends on sign-in that starts at an identity provider.', count( $loaded ) + 1, count( $loaded ) );
+		}
+
+		$stale = stale_primary_bindings();
+		$found = null === $stale ? 0 : min( $stale['found'], STALE_BINDING_CAP );
+
+		if ( $found > 0 ) {
+			$warns[] = sprintf(
+				'%s account(s) are bound under an entity ID that is not the primary identity provider\'s now and that no loaded identity provider has, so they cannot sign in with SSO while an additional identity provider is loaded (binding is scoped to the identity provider it was made under). Move each one: wp vip-sso bind <user> --replace --next-sign-in.',
+				$found >= STALE_BINDING_CAP ? STALE_BINDING_CAP . ' or more' : (string) $found
+			);
+		}
 	}
 
-	$detail = array(
+	$detail  = array(
 		'source'   => idps_source(),
 		'loaded'   => array_keys( $loaded ),
 		'disabled' => $disabled,
 		'rejected' => $rejected,
 	);
+	$summary = sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) );
 
-	return resolve(
-		'idps',
-		$fails,
-		$warns,
-		sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) ),
-		$detail
-	);
+	if ( isset( $stale ) && null !== $stale ) {
+		$detail['stale_bindings_scanned'] = $stale['scanned'];
+
+		if ( $stale['truncated'] ) {
+			$detail['stale_bindings_truncated'] = true;
+
+			// No all-clear: only the first rows were looked at.
+			if ( 0 === $stale['found'] ) {
+				$summary .= sprintf( ' The first %d identity bindings were checked for an entity ID that no identity provider has; there are more, so the rest were not checked.', STALE_BINDING_SCAN );
+			}
+		}
+	}
+
+	return resolve( 'idps', $fails, $warns, $summary, $detail );
 }
 
 /**
@@ -3988,14 +4067,20 @@ function check_idps() {
  */
 function check_idp_credentials( $now, $warn_days ) {
 	$loaded = loaded_additional_idps();
-
-	if ( array() === $loaded ) {
-		return check( 'idp_credentials', 'skip', 'No additional identity providers are loaded.' );
-	}
-
 	$fails  = array();
 	$warns  = array();
 	$detail = array();
+
+	// An entry the registry refused for its certificate is not loaded: say which and why.
+	foreach ( idps_rejected() as $name => $reason ) {
+		if ( in_array( $reason, array( 'certs', 'cert_key' ), true ) ) {
+			$fails[] = sprintf( 'Identity provider %s was not loaded: %s.', $name, IDP_REJECTION_REASONS[ $reason ] );
+		}
+	}
+
+	if ( array() === $loaded && array() === $fails ) {
+		return check( 'idp_credentials', 'skip', 'No additional identity providers are loaded.' );
+	}
 
 	foreach ( $loaded as $key => $entry ) {
 		$infos = array();
@@ -4092,7 +4177,9 @@ function check_idp_roles() {
 		}
 
 		if ( array() === $view['map'] && '' !== $view['attribute'] ) {
-			$warns[] = sprintf( '%s a group attribute (%s) is set but the role map is empty, so every user gets the default role.', $prefix, $view['attribute'] );
+			$warns[] = false === $manage
+				? sprintf( '%s a group attribute (%s) is set but the role map is empty, and VIP_SAML_MANAGE_ROLES is off, so roles are not managed and an empty map changes no role of an existing account.', $prefix, $view['attribute'] )
+				: sprintf( '%s a group attribute (%s) is set but the role map is empty, so every user gets the default role.', $prefix, $view['attribute'] );
 		}
 
 		$detail[ $key ] = array(
@@ -4101,6 +4188,7 @@ function check_idp_roles() {
 			'missing_roles'     => $found['missing'],
 			'privileged_groups' => $found['privileged'],
 			'default_role_only' => array() === $view['map'],
+			'roles_managed'     => false !== $manage,
 		);
 	}
 

@@ -705,6 +705,12 @@ if ( ! function_exists( '__' ) ) {
 	}
 }
 
+if ( ! function_exists( '_n' ) ) {
+	function _n( $single, $plural, $number, $domain = 'default' ) {
+		return 1 === (int) $number ? $single : $plural;
+	}
+}
+
 if ( ! function_exists( 'status_header' ) ) {
 	function status_header( $code ) {
 		$GLOBALS['__wp_status_header'] = $code;
@@ -1550,6 +1556,9 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 		}
 		public function get_all() {
 			return array_values( $GLOBALS['__wp_sessions'][ $this->user_id ] ?? [] );
+		}
+		public function update( $token, $session ) {
+			$GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] = $session;
 		}
 		public function destroy( $token ) {
 			unset( $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] );

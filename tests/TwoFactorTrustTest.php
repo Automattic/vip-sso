@@ -13,7 +13,7 @@
  * The hooks are the real bootstrap's. Two Factor is the stand-in in
  * tests/shims/two-factor-core.php. `$GLOBALS['__wp_options']` is shared by all
  * blogs in the shim, so on_site() clears the site's turn-on time and strict()
- * sets it.
+ * sets it. sync_requirement() (PA-vip-sso-221) records and clears it on a request.
  *
  * @package WPVIP\SSO\Tests
  */
@@ -24,6 +24,7 @@ use function WPVIP\SSO\TwoFactor\challenge_providers;
 use function WPVIP\SSO\TwoFactor\outcome_for;
 use function WPVIP\SSO\TwoFactor\required_since;
 use function WPVIP\SSO\TwoFactor\serve_challenge;
+use function WPVIP\SSO\TwoFactor\sync_requirement;
 use function WPVIP\SSO\TwoFactorSetup\confirm_form_token;
 use function WPVIP\SSO\TwoFactorSetup\run_confirm;
 
@@ -100,9 +101,10 @@ class TwoFactorTrustTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
+		$GLOBALS['__vip_env'] = [];
 		ini_set( 'error_log', (string) $this->previous_log );
 		@unlink( $this->log_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		unset( $GLOBALS['vip_sso_2fa_confirm_forms'], $GLOBALS['vip_sso_cookie_tokens'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_sso_2fa_hold'], $_SERVER['REQUEST_METHOD'] );
+		unset( $GLOBALS['vip_sso_2fa_confirm_forms'], $GLOBALS['vip_sso_cookie_tokens'], $GLOBALS['vip_sso_setup_verdicts'], $GLOBALS['__wp_core_unresolved'], $GLOBALS['__wp_core_depth'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_sso_2fa_hold'], $_SERVER['REQUEST_METHOD'] );
 	}
 
 	// --- helpers --------------------------------------------------------------
@@ -111,7 +113,7 @@ class TwoFactorTrustTest extends TestCase {
 	private function on_site( int $blog, array $settings ): void {
 		$GLOBALS['__wp_current_blog']                      = $blog;
 		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = $settings;
-		unset( $GLOBALS['__wp_options']['vip_sso_2fa_required_since'] );
+		unset( $GLOBALS['__wp_options']['vip_sso_2fa_required_since'], $GLOBALS['__wp_options']['vip_sso_2fa_requirement_fp'] );
 	}
 
 	/** A refuse site that turned the requirement on at this time (default: well before now). */
@@ -129,7 +131,7 @@ class TwoFactorTrustTest extends TestCase {
 		$GLOBALS['__wp_filters'] = [];
 		\WPVIP\SSO\bootstrap();
 
-		$keep                    = [ 'attach_session_information', 'send_auth_cookies', 'wp_redirect', 'set_logged_in_cookie', 'update_user_metadata', 'add_user_metadata', 'add_option_vip_simple_saml_settings', 'update_option_vip_simple_saml_settings' ];
+		$keep                    = [ 'init', 'attach_session_information', 'send_auth_cookies', 'wp_redirect', 'set_logged_in_cookie', 'update_user_metadata', 'add_user_metadata', 'add_option_vip_simple_saml_settings', 'update_option_vip_simple_saml_settings' ];
 		$GLOBALS['__wp_filters'] = array_intersect_key( $GLOBALS['__wp_filters'], array_flip( $keep ) );
 
 		// Per-site mode is the default here: each site is its own service provider.
@@ -347,10 +349,10 @@ class TwoFactorTrustTest extends TestCase {
 		$this->enroll( [ self::BACKUP ] );
 		$this->assertNull( $this->trust( self::TOTP ), 'a removed provider has no entry' );
 		$this->enroll( [ self::TOTP, self::BACKUP ] );
-		// Known limit (verify r5 R5-01/R5-02): a session holding only Two Factor's own login is judged
-		// on the live enabled list, which Two Factor rewrites after this hook runs, so the re-added
-		// provider ends trusted nowhere. That is the stricter result (fails closed, never a bypass).
-		$this->assertSame( [], $this->trust( self::TOTP )['sites'], 'a Two Factor-only session earns no trust on re-add' );
+		// PA-223 (b): a Two Factor-only session that reset a factor this site counts (the option-off
+		// sibling, site 2) has the removal recorded, so the re-add is trusted on site 2 only, as any
+		// factor added in that session is. Site 3 still refuses and the attacker's code still fails.
+		$this->assertSame( [ 2 ], $this->trust( self::TOTP )['sites'], 'the counted removal in a Two Factor-only session lets the re-add count on site 2 (PA-223)' );
 		$this->request_ends();
 
 		$this->strict( 3 );
@@ -477,17 +479,13 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ) );
 	}
 
-	public function test_a_requirement_with_no_save_event_is_recorded_once_on_first_sight(): void {
-		$this->on_site( 3, [ 'require_2fa' => '1' ] );
+	public function test_a_plain_read_of_the_turn_on_time_never_writes_it(): void {
+		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		$GLOBALS['__wp_write_calls'] = [];
 
-		$first = required_since();
-		$this->assertGreaterThan( 0, $first );
-		$GLOBALS['__wp_option_rows'][ 3 ]['vip_sso_2fa_required_since']['value'] = $first - 50;
-		$this->assertSame( $first - 50, required_since(), 'read back, never rewritten' );
-
-		delete_option( 'vip_sso_2fa_required_since' );
-		$this->on_site( 3, [] );
-		$this->assertSame( 0, required_since(), 'not required: no time' );
+		$this->assertSame( 0, required_since(), 'PA-vip-sso-221: no first-read stamp' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ) );
 	}
 
 	public function test_r4_03_entering_refuse_mode_records_the_time_and_leaving_it_clears_it(): void {
@@ -547,12 +545,167 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
 	}
 
-	public function test_r4_03_first_sight_records_a_time_only_in_refuse_mode(): void {
+	public function test_r4_03_a_sync_records_a_time_only_in_refuse_mode(): void {
 		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ] );
+		sync_requirement();
 		$this->assertSame( 0, required_since(), 'enroll mode: no time' );
 
 		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		sync_requirement();
 		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	// --- PA-vip-sso-221: the time is recorded when the requirement changes, not on first read ---
+
+	/** Turn the requirement on through the Dashboard environment variable (no settings save). */
+	private function env_on( bool $on = true ): void {
+		$GLOBALS['__vip_env']['WPVIP_SSO_REQUIRE_2FA'] = $on ? 'true' : null;
+	}
+
+	public function test_221_the_real_bootstrap_syncs_on_init_before_anything_signs_in(): void {
+		$this->hooks();
+		$callbacks = $GLOBALS['__wp_filters']['init'][0] ?? [];
+
+		$this->assertContains( 'WPVIP\\SSO\\TwoFactor\\sync_requirement', $callbacks );
+	}
+
+	public function test_221_an_env_variable_turning_the_requirement_on_is_stamped_on_the_next_request(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+
+		$before = time();
+		sync_requirement();
+
+		$this->assertGreaterThanOrEqual( $before, required_since() );
+		$this->assertSame( 'refuse', get_option( 'vip_sso_2fa_requirement_fp' ) );
+		$this->assertTrue( $GLOBALS['__wp_option_autoload']['vip_sso_2fa_requirement_fp'] ?? false, 'the fingerprint is autoloaded' );
+	}
+
+	public function test_221_a_config_source_turning_the_requirement_on_is_stamped_on_the_next_request(): void {
+		add_filter(
+			'vip_simple_saml_config_source',
+			static fn( $value, $name ) => 'VIP_SAML_REQUIRE_2FA' === $name ? true : $value,
+			10,
+			2
+		);
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+
+		sync_requirement();
+
+		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_221_a_constant_turning_the_requirement_on_is_stamped_on_the_next_request(): void {
+		define( 'VIP_SAML_REQUIRE_2FA', true );
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+
+		sync_requirement();
+
+		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	public function test_221_the_stamp_is_judged_like_a_settings_screen_change_for_a_sibling_enrollment(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		sync_requirement();
+		$at = required_since();
+		$this->assertGreaterThan( 0, $at );
+
+		// A user enrolls on a weaker sibling after the requirement took effect.
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->request_ends();
+
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since'] = $at - 10;
+
+		$this->assertSame( [], challenge_providers( $this->user() ) );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+	}
+
+	public function test_221_a_missing_stamp_fails_closed_and_a_read_cannot_stamp_after_an_enrollment(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->request_ends();
+
+		// The sync never ran (or its write failed): the enrollment above predates any stamp a read could make.
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+
+		$this->assertSame( [], challenge_providers( $this->user() ) );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'reading never writes' );
+	}
+
+	public function test_221_a_source_moving_the_site_off_refuse_clears_the_stamp_on_the_next_request(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		sync_requirement();
+		$this->assertGreaterThan( 0, required_since() );
+
+		$this->env_on( false );
+		sync_requirement();
+
+		$this->assertSame( 0, required_since() );
+		$this->assertSame( 'off', get_option( 'vip_sso_2fa_requirement_fp' ) );
+
+		// ...and a later turn-on starts a new time.
+		$this->env_on();
+		sync_requirement();
+		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	public function test_221_an_unchanged_requirement_writes_nothing(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		sync_requirement();
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since'] = 12345;
+		$GLOBALS['__wp_write_calls']                           = [];
+
+		sync_requirement();
+		sync_requirement();
+
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( 12345, required_since(), 'the recorded time is kept' );
+
+		// An unchanged "off" site writes nothing either.
+		$this->on_site( 4, [] );
+		$this->env_on( false );
+		sync_requirement();
+		$GLOBALS['__wp_write_calls'] = [];
+		sync_requirement();
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+	}
+
+	public function test_221_a_failed_stamp_write_leaves_the_fingerprint_so_the_next_request_retries(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		// A row the stamp cannot replace and that reads as no time: add_option() reports false.
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since'] = 0;
+
+		sync_requirement();
+
+		$this->assertSame( 0, required_since(), 'closed' );
+		$this->assertArrayNotHasKey( 'vip_sso_2fa_requirement_fp', $GLOBALS['__wp_options'], 'retried on the next request' );
+
+		unset( $GLOBALS['__wp_options']['vip_sso_2fa_required_since'] );
+		sync_requirement();
+		$this->assertGreaterThan( 0, required_since() );
+		$this->assertSame( 'refuse', get_option( 'vip_sso_2fa_requirement_fp' ) );
+	}
+
+	public function test_221_network_mode_and_single_site_sync_nothing(): void {
+		foreach ( [ 'network', 'single' ] as $mode ) {
+			$this->use_mode( $mode );
+			$this->env_on();
+			$GLOBALS['__wp_write_calls'] = [];
+
+			sync_requirement();
+
+			$this->assertSame( [], $GLOBALS['__wp_write_calls'], $mode );
+		}
 	}
 
 	public function test_network_mode_saves_record_no_turn_on_time(): void {
@@ -741,6 +894,34 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertCount( 1, array_filter( $GLOBALS['__two_factor']['processed'], fn( $p ) => true === $p[2] ), 'one judged attempt' );
 	}
 
+	public function test_a_rate_limited_confirm_judges_nothing_spends_no_attempt_and_then_passes(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->strict( 3 );
+		$token                                     = $this->pass_setup_session( 3 );
+		$GLOBALS['__two_factor']['rate_limited'][] = self::USER;
+		$GLOBALS['__two_factor']['delay']          = 4;
+
+		for ( $i = 1; $i <= \WPVIP\SSO\TwoFactor\MAX_ATTEMPTS + 2; $i++ ) {
+			$this->assertSame( 'wait', $this->confirm( $token, self::TOTP, '424242' ), 'limited request ' . $i . ' is never judged and never ends it' );
+		}
+
+		$this->assertSame( [], array_filter( $GLOBALS['__two_factor']['processed'], fn( $p ) => true === $p[2] ), 'no code was judged' );
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+
+		$_GET['vip_sso_2fa_confirm'] = 'wait';
+		ob_start();
+		\WPVIP\SSO\TwoFactorSetup\confirm_result_notice();
+		$html = (string) ob_get_clean();
+		$_GET = [];
+
+		$this->assertStringContainsString( 'Your code was not checked.', $html );
+		$this->assertStringContainsString( 'Wait 4 seconds, then enter a code again.', $html );
+
+		$GLOBALS['__two_factor']['rate_limited'] = [];
+
+		$this->assertSame( 'confirmed', $this->confirm( $token, self::TOTP, '424242' ), 'the right code after the wait passes: every attempt was still there' );
+	}
+
 	public function test_the_attempt_cap_ends_confirming_even_for_a_right_code(): void {
 		$this->enable_on_weak_sibling( [ self::TOTP ] );
 		$this->strict( 3 );
@@ -830,5 +1011,199 @@ class TwoFactorTrustTest extends TestCase {
 		foreach ( [ '/src/two-factor.php', '/src/two-factor-setup.php', '/src/class-two-factor-cli.php', '/src/preflight.php', '/uninstall.php' ] as $file ) {
 			$this->assertStringNotContainsString( '_vip_sso_2fa_unverified', (string) file_get_contents( dirname( __DIR__ ) . $file ), $file );
 		}
+	}
+
+	// --- PA-vip-sso-223: trust edges (R4-06, the Two Factor-only reset, the setup cap cost) ----
+
+	/** A pass session on site 3 that revalidated through Two Factor with a provider site 3 does not count. */
+	private function pass_session_revalidated_with_untrusted_totp( int $blog = 3 ): void {
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => $blog, 'vip_saml_2fa_setup' => time() + 3000, 'vip_saml_2fa_setup_via' => 'pass', 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+	}
+
+	public function test_r4_06_a_factor_added_in_a_pass_session_that_revalidated_untrusted_is_trusted_on_the_pass_site_only(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->strict( 3 );
+		$this->assertNotContains( self::TOTP, challenge_providers( $this->user() ), 'TOTP is untrusted on site 3' );
+
+		$this->pass_session_revalidated_with_untrusted_totp( 3 );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+
+		$this->assertSame( [ 3 ], $this->trust( self::BACKUP )['sites'], 'the pass grants site 3, and no sibling' );
+		$this->assertNotContains( 4, $this->trust( self::BACKUP )['sites'] );
+	}
+
+	public function test_r4_06_the_same_session_adds_trust_on_no_sibling_site(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->strict( 4 );
+
+		// The auth cookie is shared across a subdirectory network: the pass session of site 3 reaches site 4.
+		$this->pass_session_revalidated_with_untrusted_totp( 3 );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+
+		$this->assertSame( [], $this->trust( self::BACKUP )['sites'] );
+	}
+
+	public function test_r4_06_an_expired_pass_session_that_revalidated_untrusted_still_trusts_nothing(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->strict( 3 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'vip_saml_2fa_setup' => time() - 5, 'vip_saml_2fa_setup_via' => 'pass', 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+
+		$this->assertSame( [], $this->trust( self::BACKUP )['sites'] );
+	}
+
+	public function test_r4_06_an_enroll_mode_setup_session_that_revalidated_untrusted_still_trusts_nothing(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->strict( 3 );
+		$this->signed_in_with( [ 'vip_saml' => true, 'vip_saml_site' => 3, 'vip_saml_2fa_setup' => time() + 3000, 'vip_saml_2fa_setup_via' => 'enroll', 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+		$this->enroll( [ self::TOTP, self::BACKUP ] );
+
+		$this->assertSame( [], $this->trust( self::BACKUP )['sites'] );
+	}
+
+	/** A user whose TOTP site 3 counts (enabled in a pass session there), then a Two Factor-only login. */
+	private function totp_trusted_on_3_then_two_factor_only_session(): string {
+		$this->strict( 3 );
+		$this->pass_setup_session( 3 );
+		$this->enroll( [ self::TOTP ] );
+		$this->request_ends();
+		$this->assertSame( [ 3 ], $this->trust( self::TOTP )['sites'] );
+
+		return $this->signed_in_with( [ 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+	}
+
+	public function test_a_reset_in_a_two_factor_only_session_is_judged_on_the_sessions_record_when_this_site_counted_the_factor(): void {
+		$token = $this->totp_trusted_on_3_then_two_factor_only_session();
+
+		$this->enroll( [] );
+		$record = $GLOBALS['__wp_sessions'][ self::USER ][ $token ]['vip_saml_2fa_counted'] ?? null;
+		$this->assertSame( 3, $record['site'] ?? null, 'the removal left a record on the session' );
+		$this->assertSame( self::TOTP, $record['provider'] ?? null );
+
+		$this->enroll( [ self::TOTP ] );
+		$this->assertSame( [ 3 ], $this->trust( self::TOTP )['sites'], 'the re-enable is trusted here, on the record' );
+		$this->request_ends();
+
+		$this->assertSame( 'challenge', outcome_for( $this->user() ), 'challenged, not refused' );
+	}
+
+	public function test_a_reset_in_a_two_factor_only_session_trusts_no_sibling(): void {
+		$token = $this->totp_trusted_on_3_then_two_factor_only_session();
+		$this->enroll( [] );
+
+		// The record is for site 3: the same session on site 4 gets nothing from it.
+		$this->strict( 4 );
+		$this->enroll( [ self::TOTP ] );
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+		$this->assertSame( 3, $GLOBALS['__wp_sessions'][ self::USER ][ $token ]['vip_saml_2fa_counted']['site'] );
+	}
+
+	public function test_a_reset_with_no_record_fails_closed_and_says_so(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->strict( 3 );
+		$token = $this->signed_in_with( [ 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP ] );
+
+		$this->reset_totp_in_session();
+
+		$this->assertArrayNotHasKey( 'vip_saml_2fa_counted', $GLOBALS['__wp_sessions'][ self::USER ][ $token ], 'a factor this site did not count leaves no record' );
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'], 'trusted nowhere' );
+		$this->assertStringContainsString( 'two_factor_enrollment_untrusted', (string) file_get_contents( $this->log_file ) );
+
+		ob_start();
+		\WPVIP\SSO\TwoFactor\untrusted_enrollment_notice();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'not counted by this site yet', $html );
+
+		ob_start();
+		\WPVIP\SSO\TwoFactor\untrusted_enrollment_notice();
+		$this->assertSame( '', (string) ob_get_clean(), 'shown once' );
+	}
+
+	public function test_an_enrollment_that_is_trusted_writes_no_untrusted_line_or_notice(): void {
+		$this->strict( 3 );
+		$this->pass_setup_session( 3 );
+		$this->enroll( [ self::TOTP ] );
+
+		$this->assertStringNotContainsString( 'two_factor_enrollment_untrusted', (string) file_get_contents( $this->log_file ) );
+		ob_start();
+		\WPVIP\SSO\TwoFactor\untrusted_enrollment_notice();
+		$this->assertSame( '', (string) ob_get_clean() );
+	}
+
+	public function test_a_counted_record_stands_only_for_its_site_provider_and_time(): void {
+		$this->strict( 3 );
+		$record  = [ 'site' => 3, 'provider' => self::TOTP, 'until' => time() + 60 ];
+		$session = [ 'two-factor-login' => time(), 'two-factor-provider' => self::TOTP, 'vip_saml_2fa_counted' => $record ];
+
+		$this->assertTrue( \WPVIP\SSO\TwoFactor\counted_record_stands( $session ) );
+		$this->assertFalse( \WPVIP\SSO\TwoFactor\counted_record_stands( array_merge( $session, [ 'two-factor-provider' => self::BACKUP ] ) ), 'another provider' );
+		$this->assertFalse( \WPVIP\SSO\TwoFactor\counted_record_stands( array_merge( $session, [ 'vip_saml_2fa_counted' => array_merge( $record, [ 'until' => time() - 1 ] ) ] ) ), 'expired' );
+		$this->assertFalse( \WPVIP\SSO\TwoFactor\counted_record_stands( array_merge( $session, [ 'vip_saml_2fa_counted' => array_merge( $record, [ 'site' => 4 ] ) ] ) ), 'another site' );
+		$this->assertFalse( \WPVIP\SSO\TwoFactor\counted_record_stands( [ 'two-factor-provider' => self::TOTP ] ), 'no record' );
+	}
+
+	// --- PA-vip-sso-223 (c): the setup backstop returns before reading the current user --------
+
+	private function arm_current_user_trap(): void {
+		// While armed, get_current_user_id() in the stand-in throws: any read of the current user fails the test.
+		$GLOBALS['__wp_core_unresolved'] = true;
+		$GLOBALS['__wp_core_depth']      = 8;
+	}
+
+	private function disarm_current_user_trap(): void {
+		unset( $GLOBALS['__wp_core_unresolved'], $GLOBALS['__wp_core_depth'] );
+	}
+
+	public function test_the_setup_backstop_returns_before_reading_the_current_user_when_the_cookie_sessions_are_not_setup_sessions(): void {
+		$GLOBALS['__wp_sessions'][ self::USER ]['tok-a'] = [ 'login' => time(), 'vip_saml' => true, 'vip_saml_2fa' => time() ];
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ]  = [ 'tok-a' => true ];
+		\WPVIP\SSO\TwoFactorSetup\note_cookie_setup_verdict( [ 'token' => 'tok-a' ], $this->user() );
+
+		$caps = [ 'manage_options' => true, 'edit_posts' => true ];
+		$this->arm_current_user_trap();
+
+		try {
+			$this->assertSame( $caps, \WPVIP\SSO\TwoFactorSetup\restrict_setup_allcaps( $caps, [ 'edit_posts' ], [], $this->user() ) );
+		} finally {
+			$this->disarm_current_user_trap();
+		}
+	}
+
+	public function test_the_setup_backstop_still_reads_the_user_when_nothing_rules_a_setup_session_out(): void {
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ] = [ 'tok-a' => true ]; // A cookie, but no verdict noted.
+		$this->arm_current_user_trap();
+
+		try {
+			$this->expectException( \RuntimeException::class );
+			\WPVIP\SSO\TwoFactorSetup\restrict_setup_allcaps( [ 'manage_options' => true ], [ 'manage_options' ], [], $this->user() );
+		} finally {
+			$this->disarm_current_user_trap();
+		}
+	}
+
+	public function test_a_live_setup_session_or_an_unreadable_one_leaves_no_ruled_out_verdict(): void {
+		$GLOBALS['__wp_sessions'][ self::USER ]['tok-live'] = [ 'login' => time(), 'vip_saml' => true, 'vip_saml_2fa_setup' => time() + 3000 ];
+		\WPVIP\SSO\TwoFactorSetup\note_cookie_setup_verdict( [ 'token' => 'tok-live' ], $this->user() );
+		\WPVIP\SSO\TwoFactorSetup\note_cookie_setup_verdict( [ 'token' => 'tok-unknown' ], $this->user() );
+		\WPVIP\SSO\TwoFactorSetup\note_cookie_setup_verdict( [ 'token' => '' ], $this->user() );
+
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ] = [ 'tok-live' => true ];
+		$this->assertFalse( \WPVIP\SSO\TwoFactorSetup\setup_ruled_out( self::USER ), 'a live setup session is never ruled out' );
+
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ] = [ 'tok-unknown' => true ];
+		$this->assertFalse( \WPVIP\SSO\TwoFactorSetup\setup_ruled_out( self::USER ), 'an unreadable session is never ruled out' );
+
+		unset( $GLOBALS['vip_sso_cookie_tokens'][ self::USER ] );
+		$this->assertFalse( \WPVIP\SSO\TwoFactorSetup\setup_ruled_out( self::USER ), 'no cookie (token authentication) is never ruled out' );
+	}
+
+	public function test_one_setup_session_among_the_cookies_keeps_the_restriction(): void {
+		$GLOBALS['__wp_sessions'][ self::USER ]['tok-a'] = [ 'login' => time(), 'vip_saml' => true, 'vip_saml_2fa' => time() ];
+		$GLOBALS['__wp_sessions'][ self::USER ]['tok-b'] = [ 'login' => time(), 'vip_saml' => true, 'vip_saml_2fa_setup' => time() + 3000 ];
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ]  = [ 'tok-a' => true, 'tok-b' => true ];
+		\WPVIP\SSO\TwoFactorSetup\note_cookie_setup_verdict( [ 'token' => 'tok-a' ], $this->user() );
+		\WPVIP\SSO\TwoFactorSetup\note_cookie_setup_verdict( [ 'token' => 'tok-b' ], $this->user() );
+
+		$this->assertFalse( \WPVIP\SSO\TwoFactorSetup\setup_ruled_out( self::USER ) );
 	}
 }

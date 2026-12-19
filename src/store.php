@@ -788,6 +788,56 @@ function meta_value_held( string $meta_key, string $meta_value ): ?bool {
 }
 
 /**
+ * How many accounts have a user meta row with this key whose value is not one
+ * of the given values, from a bounded look: one statement whose derived table
+ * reads at most `$scan` rows of the `meta_key` index range (named with FORCE
+ * INDEX, in index order: no sort, so the rows read stay capped), and whose outer part counts how many of those
+ * rows were read and how many hold a value outside the list. The values go in
+ * as one newline-delimited string the statement looks the row's value up in
+ * (an entity ID is trimmed text with no line break), so the statement text is
+ * fixed whatever the list's length. Rows examined are bounded, not only rows
+ * returned. For Preflight\stale_primary_bindings(). Arguments come from the
+ * plugin's own configuration, never request text.
+ *
+ * @param string   $meta_key Meta key; non-empty.
+ * @param string[] $known    Values that do not count; non-empty, none empty or holding a line break.
+ * @param int      $scan     Most rows to examine; at least 1.
+ * @return array{found: int, scanned: int, truncated: bool}|null Null on invalid input or any error. `truncated`: the scan reached its row limit, so later rows were not looked at.
+ */
+function meta_values_outside( string $meta_key, array $known, int $scan ): ?array {
+	global $wpdb;
+
+	reads_to_primary();
+
+	$known = array_values( array_unique( array_map( 'strval', $known ) ) );
+
+	if ( ! is_object( $wpdb ) || '' === $meta_key || array() === $known || $scan < 1 || ! is_string( $wpdb->usermeta ?? null ) || '' === $wpdb->usermeta ) {
+		return null;
+	}
+
+	foreach ( $known as $value ) {
+		if ( '' === $value || false !== strpbrk( $value, "\r\n" ) ) {
+			return null;
+		}
+	}
+
+	$list = "\n" . implode( "\n", $known ) . "\n";
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- read-only, bounded count on WordPress's user meta table for a preflight warning; WP_User_Query adds found-rows counting and ordering and runs user filters, and the answer must be current (R13 fence).
+	$row = $wpdb->get_row( $wpdb->prepare( 'SELECT COUNT(*) AS scanned, COALESCE( SUM( INSTR( %s, CONCAT( CHAR(10), t.meta_value, CHAR(10) ) ) = 0 ), 0 ) AS outside FROM ( SELECT meta_value FROM %i FORCE INDEX (meta_key) WHERE meta_key = %s LIMIT %d ) AS t', $list, $wpdb->usermeta, $meta_key, $scan ), ARRAY_A );
+
+	if ( ! is_array( $row ) || '' !== (string) $wpdb->last_error || ! isset( $row['scanned'], $row['outside'] ) || ! ctype_digit( (string) $row['scanned'] ) || ! ctype_digit( (string) $row['outside'] ) ) {
+		return null;
+	}
+
+	return array(
+		'found'     => (int) $row['outside'],
+		'scanned'   => (int) $row['scanned'],
+		'truncated' => (int) $row['scanned'] >= $scan,
+	);
+}
+
+/**
  * Whether a table exists. A failed query reads as missing.
  *
  * @internal

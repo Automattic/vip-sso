@@ -702,14 +702,53 @@ class TwoFactorTest extends TestCase {
 		$this->assertMatchesRegularExpression( '/"event":"two_factor_failed".*"count":1/', $this->log_text() );
 	}
 
-	public function test_the_rate_limit_message_is_two_factors_own(): void {
-		$token                                         = $this->form_token( $this->challenge() );
+	public function test_a_rate_limited_submission_is_not_judged_spends_no_attempt_and_says_how_long_to_wait(): void {
+		$token                                     = $this->form_token( $this->challenge() );
 		$GLOBALS['__two_factor']['rate_limited'][] = self::USER;
+		$GLOBALS['__two_factor']['delay']          = 2.2;
 
 		$response = $this->post( '123456', $token );
 
-		$this->assertStringContainsString( 'Too many invalid verification codes', $response['html'] );
-		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'], 'even the right code, while rate limited' );
+		$this->assertSame( 200, $response['status'] );
+		$this->assertStringContainsString( 'id="login_error" role="alert"', $response['html'], 'in the existing alert region' );
+		$this->assertStringContainsString( 'Wait 3 seconds, then enter a code again.', $response['html'], 'rounded up from the delay' );
+		$this->assertStringContainsString( 'Your code was not checked.', $response['html'] );
+		$this->assertSame( 0, $this->judged(), 'not even the right code is checked while limited' );
+		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'] );
+		$this->assertNotSame( '', $this->record(), 'the challenge stays open' );
+		$this->assertNotSame( $token, $this->form_token( $response ), 'with a fresh form token' );
+		$this->assertSame( \WPVIP\SSO\TwoFactor\MAX_ATTEMPTS, $this->attempts_left(), 'every attempt is still there' );
+	}
+
+	public function test_a_right_code_after_the_wait_passes_and_the_wait_cost_no_attempt(): void {
+		$response                                  = $this->post( '000000', $this->form_token( $this->challenge() ) );
+		$GLOBALS['__two_factor']['rate_limited'][] = self::USER;
+		$GLOBALS['__two_factor']['delay']          = 1;
+
+		$response = $this->post( '123456', $this->form_token( $response ) );
+
+		$this->assertStringContainsString( 'Wait 1 second, then', $response['html'], 'singular' );
+
+		$GLOBALS['__two_factor']['rate_limited'] = [];
+
+		$passed = $this->post( '123456', $this->form_token( $response ) );
+
+		$this->assertArrayHasKey( 'redirect', $passed );
+		$this->assertCount( 1, $GLOBALS['__wp_auth_cookies_sent'] );
+		$this->assertSame( 2, $this->judged(), 'the wrong code and the right one; the limited one was never judged' );
+	}
+
+	/** Slots of this challenge's attempt cap that are still free (takes them, so call it last). */
+	private function attempts_left(): int {
+		$user   = $GLOBALS['__wp_users']['u10@example.test'];
+		$record = $this->record();
+		$left   = 0;
+
+		while ( \WPVIP\SSO\TwoFactor\take_attempt( $user, $record ) > 0 ) {
+			++$left;
+		}
+
+		return $left;
 	}
 
 	public function test_a_replayed_form_token_voids_the_challenge(): void {
@@ -1015,15 +1054,21 @@ class TwoFactorTest extends TestCase {
 		$this->assertSame( 1, \WPVIP\SSO\TwoFactor\take_attempt( $user, $other ), 'a new challenge starts with its own five' );
 	}
 
-	public function test_an_attempt_that_two_factor_refuses_as_too_fast_still_uses_a_slot(): void {
+	public function test_a_limited_submission_never_ends_the_challenge_however_often_it_repeats(): void {
 		$response                                  = $this->challenge();
 		$GLOBALS['__two_factor']['rate_limited'][] = self::USER;
 
-		for ( $i = 1; $i <= 4; $i++ ) {
+		for ( $i = 1; $i <= 8; $i++ ) {
 			$response = $this->post( '123456', $this->form_token( $response ) );
+
+			$this->assertSame( 200, $response['status'], "limited request {$i} gets the wait screen" );
 		}
 
-		$this->assertSame( 400, $this->post( '123456', $this->form_token( $response ) )['status'], 'parallel guesses cannot dodge the cap by being refused' );
+		$this->assertSame( 0, $this->judged(), 'no guess is ever judged while limited, so the wait is the cap' );
+
+		$GLOBALS['__two_factor']['rate_limited'] = [];
+
+		$this->assertArrayHasKey( 'redirect', $this->post( '123456', $this->form_token( $response ) ), 'the challenge is still alive' );
 	}
 
 	public function test_a_store_that_cannot_claim_fails_closed_before_any_code_is_judged(): void {

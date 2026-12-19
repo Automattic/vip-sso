@@ -175,7 +175,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		].join( ' ' ) );
 
 		await submitCode( page, totp( secret ) );
-		await expect( page.locator( '#login_error' ), 'a correct code is held off by the backoff' ).toContainText( 'Too many invalid verification codes' );
+		await expect( page.locator( '#login_error' ), 'a correct code is held off by the backoff and not checked (PA-222)' ).toContainText( 'Too many attempts in a short time. Your code was not checked.' );
 		expect( page.url(), 'still on the challenge' ).toContain( `action=${ CHALLENGE_ACTION }` );
 
 		// The wait is over: Two Factor reads the last-failure time, so removing it is the wait.
@@ -187,8 +187,8 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 
 		const lines = await auditSince( WEB, before );
 		const failed = lines.filter( ( e ) => 'two_factor_failed' === e.event && e.user_id === userId );
-		expect( failed.length, 'each refused code is audited' ).toBeGreaterThanOrEqual( 2 );
-		expect( failed[ 0 ].count, 'the count only, never the code' ).toBeGreaterThanOrEqual( 1 );
+		expect( failed.length, 'only the wrong code is judged and audited; the held-off one is not (PA-222)' ).toBe( 1 );
+		expect( failed[ 0 ].count, 'the count only, never the code; the held-off submission spent no attempt' ).toBe( 1 );
 		expect( lines.some( ( e ) => 'two_factor_passed' === e.event && e.user_id === userId ), 'then passed' ).toBe( true );
 	} );
 

@@ -48,7 +48,7 @@ const CLI = 'cli';
 const GRANTER = 'admin-sso-user';
 const TARGET = 'bind-admin-user';
 const EDITOR = 'editor-user';
-const REFUSAL = 'Two-factor authentication is required on this site and your account has none set up.';
+const REFUSAL = 'Two-factor authentication is required on this site and this sign-in could not be completed.';
 const SETUP_HEADING = 'Set up two-factor authentication to continue';
 const NEW_EMAIL = 'changed-in-setup@example.test';
 

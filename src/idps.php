@@ -51,6 +51,8 @@ const MAX_SITES      = 1000;
 const MAX_MAP        = 500;
 const MAX_RAW_LIST   = 50;
 const MAX_CODE_BYTES = 262144;
+const MIN_RSA_BITS   = 2048; // The key-size floor for an additional IdP's certificate (RSA).
+const MIN_EC_BITS    = 256; // The same, for an elliptic curve key. DSA is refused.
 
 /**
  * The names an additional IdP answers for itself, never from the primary:
@@ -243,7 +245,7 @@ function build( array $raw_list, $source ) {
 
 		if ( $seen[ 'key:' . $entry['key'] ] > 1 ) {
 			$reason = 'key_duplicate';
-		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || in_array( $entry['entity_id'], $primary['entity_ids'], true ) ) {
+		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || in_array( $entry['entity_id'], array_merge( $primary['entity_ids'], primary_filter_entity_ids() ), true ) ) {
 			$reason = 'entity_id_duplicate';
 		} elseif ( array() !== array_filter( $entry['email_domains'], $shared ) ) {
 			$reason = 'domain_overlap';
@@ -376,7 +378,8 @@ function primary() {
  * IdPs gives every one of them, so none can be reused. `primary()['entity_id']`
  * stays '' for a metadata-only primary: response selection and binding still
  * treat it as unknown, as before. Metadata another plugin supplies through the
- * `wpsimplesaml_idp_metadata_xml` filter is not visible here.
+ * `wpsimplesaml_idp_metadata_xml` filter is not read here (it would run a filter
+ * while the primary record is built): see primary_filter_entity_ids().
  *
  * @param string $configured The constant or environment entity ID ('' when unset).
  * @return string[]
@@ -396,9 +399,22 @@ function primary_entity_ids( $configured ) {
 			\WPVIP\SSO\Config\read_metadata_file( \WPVIP\SSO\Config\metadata_xml_path_setting() ),
 			\WPVIP\SSO\Config\stored_idp_metadata(),
 		);
+
 	} finally {
 		$memo['reading_primary'] = false;
 	}
+
+	return entities_of( $docs );
+}
+
+/**
+ * The IdP entities of metadata documents, trimmed, each once.
+ *
+ * @param array $docs Metadata XML documents (non-strings are skipped).
+ * @return string[]
+ */
+function entities_of( array $docs ) {
+	$ids = array();
 
 	foreach ( $docs as $doc ) {
 		foreach ( is_string( $doc ) && '' !== trim( $doc ) ? (array) \WPVIP\SSO\Config\metadata_idp_entities( $doc ) : array() as $entity ) {
@@ -409,6 +425,41 @@ function primary_entity_ids( $configured ) {
 	}
 
 	return array_values( array_unique( $ids ) );
+}
+
+/**
+ * The entity IDs a `wpsimplesaml_idp_metadata_xml` callback supplies for the
+ * primary (another plugin's or a site's metadata), for the collision checks
+ * only: the save path, the load-time conflict check and preflight. Read
+ * through the plugin's metadata slot (the direct paste-box reader, so a
+ * multisite makes no blog switch, R6-01), with a primary frame so the plugin's
+ * own callbacks do not answer for an additional IdP. Never called while the
+ * primary record is built (V1-01). A static guard returns nothing while
+ * re-entered, so a callback that reaches the registry cannot recurse.
+ * Empty when the primary has a configured entity ID.
+ *
+ * @return string[]
+ */
+function primary_filter_entity_ids() {
+	static $reading = false;
+
+	if ( $reading || '' !== primary()['entity_id'] ) {
+		return array();
+	}
+
+	$memo    = &memo();
+	$reading = true;
+
+	$memo['stack'][] = array( 'key' => PRIMARY );
+
+	try {
+		$doc = \WPVIP\SSO\Config\apply_filters_with_direct_paste_box( 'wpsimplesaml_idp_metadata_xml', '' );
+	} finally {
+		array_pop( $memo['stack'] );
+		$reading = false;
+	}
+
+	return entities_of( array( $doc ) );
 }
 
 /**
@@ -436,7 +487,7 @@ function primary_value( $name, $key ) {
  *
  * @param mixed $raw Raw entry: an array shaped as the option's `idps` items.
  * @return array|string The entry, or the reason it is refused: `shape`, `key`,
- *                      `label`, `entity_id`, `sso_url`, `slo_url`, `certs`,
+ *                      `label`, `entity_id`, `sso_url`, `slo_url`, `certs`, `cert_key`,
  *                      `domains`, `sites`, `field` (a text field) or `map`.
  */
 function normalize( $raw ) {
@@ -472,8 +523,14 @@ function normalize( $raw ) {
 	$sources = array_slice( is_array( $raw['certs'] ?? null ) ? array_values( $raw['certs'] ) : array(), 0, 3 );
 
 	foreach ( $sources as $cert ) {
-		if ( ! is_string( $cert ) || false === \WPVIP\SSO\Preflight\read_cert( $cert ) ) {
+		$x509 = is_string( $cert ) ? \WPVIP\SSO\Preflight\read_cert( $cert ) : false;
+
+		if ( false === $x509 ) {
 			return 'certs';
+		}
+
+		if ( ! key_is_strong( $x509 ) ) {
+			return 'cert_key';
 		}
 
 		$certs[] = (string) \OneLogin\Saml2\Utils::formatCert( \WPVIP\SSO\normalize_pem( $cert ) );
@@ -528,6 +585,55 @@ function normalize( $raw ) {
 	}
 
 	return $entry;
+}
+
+/**
+ * Whether a certificate's public key meets the floor: RSA of 2048 bits or
+ * more, or an elliptic curve of 256 bits or more. DSA and every other key
+ * type are refused. CPU only: no query.
+ *
+ * @param \OpenSSLCertificate $x509 A parsed certificate.
+ * @return bool
+ */
+function key_is_strong( $x509 ) {
+	$key     = openssl_pkey_get_public( $x509 );
+	$details = false !== $key ? openssl_pkey_get_details( $key ) : false;
+
+	\WPVIP\SSO\Preflight\drain_openssl_errors();
+
+	if ( ! is_array( $details ) ) {
+		return false;
+	}
+
+	$bits = (int) ( $details['bits'] ?? 0 );
+
+	if ( OPENSSL_KEYTYPE_RSA === ( $details['type'] ?? null ) ) {
+		return $bits >= MIN_RSA_BITS;
+	}
+
+	return OPENSSL_KEYTYPE_EC === ( $details['type'] ?? null ) && $bits >= MIN_EC_BITS;
+}
+
+/**
+ * A stored certificate's public facts: its SHA-256 fingerprint (uppercase hex
+ * pairs separated by colons, the form an IdP console shows) and its expiry
+ * date. Never the body.
+ *
+ * @param string $cert Certificate (PEM or base64 body).
+ * @return array|null { fingerprint, expires_on }, null when it does not parse.
+ */
+function cert_details( $cert ) {
+	$print = \WPVIP\SSO\SpKey\fingerprint( $cert );
+	$info  = \WPVIP\SSO\Preflight\cert_info( $cert, time() );
+
+	if ( '' === $print || null === $info ) {
+		return null;
+	}
+
+	return array(
+		'fingerprint' => implode( ':', str_split( strtoupper( $print ), 2 ) ),
+		'expires_on'  => $info['expires_on'],
+	);
 }
 
 /**

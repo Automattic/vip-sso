@@ -31,6 +31,12 @@ use function WPVIP\SSO\Security\log_event;
 /** The setup pass (user meta): array( site, until, granted_by ). */
 const PASS_META = '_vip_sso_2fa_setup_pass';
 
+/** The one-use "setup allowed" notice flash (user meta of the grantor): array( user, at ). */
+const PASS_FLASH_META = '_vip_sso_2fa_setup_flash';
+
+/** How long that flash can be shown after the grant. */
+const PASS_FLASH_SECONDS = 300;
+
 /** Default pass life in hours; `vip_sso_two_factor_setup_pass_hours` changes it, clamped to the bounds below. */
 const DEFAULT_PASS_HOURS = 72;
 const MIN_PASS_HOURS     = 1;
@@ -64,6 +70,7 @@ function bootstrap() {
 	add_filter( 'determine_current_user', '\\WPVIP\\SSO\\Security\\user_resolution_ended', PHP_INT_MAX );
 	add_filter( 'map_meta_cap', __NAMESPACE__ . '\\restrict_setup_caps', 0, 4 );
 	add_filter( 'user_has_cap', __NAMESPACE__ . '\\restrict_setup_allcaps', PHP_INT_MAX, 4 );
+	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\note_cookie_setup_verdict', 10, 2 );
 	add_action( 'user_profile_update_errors', __NAMESPACE__ . '\\guard_profile', 0, 3 );
 	add_filter( 'rest_pre_insert_user', __NAMESPACE__ . '\\guard_rest_user', 10, 2 );
 	add_filter( 'rest_request_before_callbacks', __NAMESPACE__ . '\\refuse_rest_user_change', 0, 3 );
@@ -259,7 +266,7 @@ function restrict_setup_caps( $caps, $cap, $user_id, $args = array() ) {
  * @return bool[]
  */
 function restrict_setup_allcaps( $allcaps, $caps = array(), $args = array(), $user = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes all four.
-	if ( ! is_object( $user ) || empty( $user->ID ) || \WPVIP\SSO\Security\user_is_resolving() ) {
+	if ( ! is_object( $user ) || empty( $user->ID ) || setup_ruled_out( (int) $user->ID ) || \WPVIP\SSO\Security\user_is_resolving() ) {
 		return $allcaps;
 	}
 
@@ -282,6 +289,56 @@ function restrict_setup_allcaps( $allcaps, $caps = array(), $args = array(), $us
 	}
 
 	return $allcaps;
+}
+
+/**
+ * Action callback for `auth_cookie_valid`: note, for each cookie core accepts,
+ * whether its session is a live setup session. Only a session that was read and
+ * is not one is noted (`false`); anything else (unreadable, no token) leaves no
+ * verdict, so the checks that follow still run in full (fail closed).
+ *
+ * @param array    $cookie_elements Parsed cookie: username, expiration, token, hmac, scheme.
+ * @param \WP_User $user            The user the cookie validated as.
+ */
+function note_cookie_setup_verdict( $cookie_elements, $user = null ) {
+	$user_id = is_object( $user ) ? (int) ( $user->ID ?? 0 ) : 0;
+	$token   = is_array( $cookie_elements ) ? (string) ( $cookie_elements['token'] ?? '' ) : '';
+
+	if ( ! $user_id || '' === $token || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return;
+	}
+
+	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
+
+	if ( is_array( $session ) && ! \WPVIP\SSO\Security\is_live_setup_session( $session ) ) {
+		$GLOBALS['vip_sso_setup_verdicts'][ $user_id ][ $token ] = false;
+	}
+}
+
+/**
+ * Whether every cookie that authenticated this request for the user is a
+ * session known not to be a setup session, so a capability check needs no more
+ * work: no current-user read, no session read, once per capability check
+ * (verify 0.17.0 r2, R2-05). Nothing noted, a token with no verdict, or a
+ * request with no cookie (token authentication) is not ruled out.
+ *
+ * @param int $user_id The user whose capabilities are checked.
+ * @return bool
+ */
+function setup_ruled_out( $user_id ) {
+	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array();
+
+	if ( ! $tokens ) {
+		return false;
+	}
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		if ( '' === (string) $token || false !== ( $GLOBALS['vip_sso_setup_verdicts'][ $user_id ][ (string) $token ] ?? null ) ) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /**
@@ -545,7 +602,19 @@ function setup_session_notice() {
 	}
 
 	$session = \WPVIP\SSO\Security\current_saml_session();
-	$minutes = max( 1, (int) ceil( ( (int) ( $session[ TwoFactor\SESSION_SETUP ] ?? 0 ) - time() ) / 60 ) );
+	$left    = is_array( $session ) ? (int) ( $session[ TwoFactor\SESSION_SETUP ] ?? 0 ) - time() : 0;
+
+	// No readable session (the fail-closed path) or no time left: no duration is promised.
+	if ( $left < 1 ) {
+		printf(
+			'<div class="notice notice-info"><p>%s</p></div>',
+			esc_html__( 'You are signed in to set up two-factor authentication. This session only lets you change your own two-factor settings and ends soon. When you are done, sign out and sign in again: you will be asked for a code.', 'vip-sso' )
+		);
+
+		return;
+	}
+
+	$minutes = max( 1, (int) ceil( $left / 60 ) );
 
 	printf(
 		'<div class="notice notice-info"><p>%s</p></div>',
@@ -938,7 +1007,22 @@ function run_pass_operation( $user_id, $op ) {
 	}
 
 	if ( 'grant' === $op ) {
-		return grant_pass( $user_id, (int) get_current_blog_id(), pass_hours(), $by ) ? 'granted' : 'refused';
+		if ( ! grant_pass( $user_id, (int) get_current_blog_id(), pass_hours(), $by ) ) {
+			return 'refused';
+		}
+
+		// One-use flash for the person who granted it: the notice below shows
+		// only against this, never on a query argument alone.
+		update_user_meta(
+			$by,
+			PASS_FLASH_META,
+			array(
+				'user' => $user_id,
+				'at'   => time(),
+			)
+		);
+
+		return 'granted';
 	}
 
 	if ( 'revoke' === $op ) {
@@ -980,7 +1064,30 @@ function pass_result_notice() {
 		return;
 	}
 
+	if ( 'granted' === $result && ! consume_pass_flash() ) {
+		return;
+	}
+
 	printf( '<div class="notice notice-%1$s"><p>%2$s</p></div>', esc_attr( $messages[ $result ][0] ), esc_html( $messages[ $result ][1] ) );
+}
+
+/**
+ * Take the current user's one-use "setup allowed" flash: true once after a
+ * real grant made in the last few minutes, false for any other request.
+ *
+ * @return bool
+ */
+function consume_pass_flash() {
+	$user_id = (int) get_current_user_id();
+	$flash   = $user_id > 0 ? get_user_meta( $user_id, PASS_FLASH_META, true ) : null;
+
+	if ( ! is_array( $flash ) ) {
+		return false;
+	}
+
+	delete_user_meta( $user_id, PASS_FLASH_META );
+
+	return (int) ( $flash['at'] ?? 0 ) + PASS_FLASH_SECONDS >= time();
 }
 
 
@@ -1129,7 +1236,7 @@ function render_confirm_form_shells() {
  * @param \WP_User $user       The signed-in user.
  * @param string   $key        Provider key.
  * @param string   $form_token Posted form token.
- * @return string `confirmed`, `failed`, `ended`, `unavailable` or `refused`.
+ * @return string `confirmed`, `failed`, `ended`, `wait`, `unavailable` or `refused`.
  */
 function run_confirm( $user, $key, $form_token ) {
 	$providers = confirmable_providers( $user );
@@ -1156,6 +1263,12 @@ function run_confirm( $user, $key, $form_token ) {
 
 	if ( Store\CLAIMED !== $spent ) {
 		return 'refused';
+	}
+
+	// Two Factor is holding this user back after a wrong code: judge nothing
+	// and spend no attempt.
+	if ( TwoFactor\rate_limit_wait( $user ) > 0 ) {
+		return 'wait';
 	}
 
 	$attempt = 0;
@@ -1240,12 +1353,17 @@ function confirm_result_notice() {
 		'confirmed'   => array( 'success', __( 'Authenticator confirmed for this site. Sign out and sign in again: you will be asked for a code.', 'vip-sso' ) ),
 		'failed'      => array( 'error', __( 'That code was not accepted. Try the next code.', 'vip-sso' ) ),
 		'ended'       => array( 'error', __( 'Too many attempts. Sign in again, and ask an administrator to allow setup again.', 'vip-sso' ) ),
+		'wait'        => array( 'error', '' ),
 		'unavailable' => array( 'error', __( 'The code could not be checked right now. Try again in a moment.', 'vip-sso' ) ),
 		'refused'     => array( 'error', __( 'The authenticator was not confirmed. Reload your profile and try again.', 'vip-sso' ) ),
 	);
 
 	if ( ! isset( $messages[ $result ] ) ) {
 		return;
+	}
+
+	if ( 'wait' === $result ) {
+		$messages['wait'][1] = TwoFactor\rate_limit_message( max( 1, TwoFactor\rate_limit_wait( wp_get_current_user() ) ) );
 	}
 
 	printf( '<div class="notice notice-%1$s"><p>%2$s</p></div>', esc_attr( $messages[ $result ][0] ), esc_html( $messages[ $result ][1] ) );

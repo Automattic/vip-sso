@@ -26,10 +26,13 @@ class PreflightIdpsTest extends TestCase {
 	private const SSO            = 'https://primary.example.test/sso';
 
 	protected function setUp(): void {
-		foreach ( array( 'VIP_SAML_ROLE_MAP', 'VIP_SAML_MANAGE_ROLES', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_SHA1', 'VIP_SAML_ALLOW_MISSING_AUDIENCE' ) as $name ) {
+		foreach ( array( 'VIP_SAML_ROLE_MAP', 'VIP_SAML_MANAGE_ROLES', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_SHA1', 'VIP_SAML_ALLOW_MISSING_AUDIENCE', 'VIP_SAML_REJECT_UNSOLICITED' ) as $name ) {
 			putenv( $name );
 			unset( $_ENV[ $name ] );
 		}
+
+		// On by default here, so a test that is not about unsolicited responses sees the pass it always did (PA-vip-sso-225).
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=true' );
 
 		\WPVIP\SSO\Config\set_signing_override( null );
 
@@ -63,7 +66,7 @@ class PreflightIdpsTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
-		foreach ( array( 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT', 'VIP_SAML_ROLE_MAP', 'VIP_SAML_MANAGE_ROLES', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_SHA1' ) as $name ) {
+		foreach ( array( 'VIP_SAML_IDP_ENTITY_ID', 'VIP_SAML_IDP_SSO_URL', 'VIP_SAML_IDP_CERT', 'VIP_SAML_ROLE_MAP', 'VIP_SAML_MANAGE_ROLES', 'VIP_SAML_IDENTITY_BINDING', 'VIP_SAML_ALLOW_SHA1', 'VIP_SAML_REJECT_UNSOLICITED' ) as $name ) {
 			putenv( $name );
 		}
 
@@ -314,9 +317,214 @@ class PreflightIdpsTest extends TestCase {
 		$this->assertStringContainsString( 'Identity provider brand-c: VIP_SAML_MANAGE_ROLES is off, so its role map is not applied.', $check['message'] );
 	}
 
+	// --- PA-vip-sso-225: unsolicited responses, role-map help, a changed primary entity ID ---
+
+	public function test_two_or_more_idps_with_unsolicited_responses_accepted_warns_and_names_the_constant(): void {
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED=false' );
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_REJECT_UNSOLICITED is off and 2 identity providers are loaded', $check['message'] );
+	}
+
+	public function test_unsolicited_rejection_on_or_a_single_idp_does_not_warn(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+		$this->assertSame( 'pass', $this->check( run(), 'idps' )['status'], 'on: no warn' );
+
+		// One identity provider: a stored entry that is disabled is not loaded, so only the primary answers.
+		putenv( 'VIP_SAML_REJECT_UNSOLICITED' );
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'enabled' => false ) ) ) );
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertStringNotContainsString( 'VIP_SAML_REJECT_UNSOLICITED', $check['message'], 'one identity provider loaded: no warn' );
+		$this->assertSame( 'skip', $this->check( run(), 'idp_roles' )['status'] );
+	}
+
+	public function test_an_empty_map_with_role_management_off_says_roles_are_not_managed_and_with_it_on_keeps_the_current_text(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'role_attribute' => 'departments' ) ) ) );
+
+		putenv( 'VIP_SAML_MANAGE_ROLES=false' );
+		$off = $this->check( run(), 'idp_roles' );
+
+		$this->assertSame( 'warn', $off['status'] );
+		$this->assertStringContainsString( 'VIP_SAML_MANAGE_ROLES is off, so roles are not managed and an empty map changes no role of an existing account', $off['message'] );
+		$this->assertStringNotContainsString( 'so every user gets the default role', $off['message'] );
+		$this->assertFalse( $off['detail']['idps']['brand-b']['roles_managed'] );
+
+		putenv( 'VIP_SAML_MANAGE_ROLES=true' );
+		$on = $this->check( run(), 'idp_roles' );
+
+		$this->assertStringContainsString( 'a group attribute (departments) is set but the role map is empty, so every user gets the default role.', $on['message'] );
+		$this->assertTrue( $on['detail']['idps']['brand-b']['roles_managed'] );
+	}
+
+	public function test_the_role_map_help_says_roles_are_not_managed_when_the_switch_is_off_and_keeps_the_text_when_it_is_on(): void {
+		$GLOBALS['__wp_is_multisite'] = false;
+
+		require_once dirname( __DIR__ ) . '/src/admin-idps.php';
+
+		// The form's core helpers, as AdminIdpsTest stands them in (same dispatch, so either file may load first).
+		foreach ( array(
+			'wp_nonce_field' => static function ( $action ) {
+				echo '<input type="hidden" name="_wpnonce" value="good-' . htmlspecialchars( $action, ENT_QUOTES ) . '" />';
+			},
+			'submit_button'  => static function ( $text ) {
+				echo '<p class="submit"><button type="submit" class="button button-primary">' . htmlspecialchars( $text, ENT_QUOTES ) . '</button></p>';
+			},
+			'checked'        => static function ( $checked, $current = true, $display = true ) {
+				return (string) $checked === (string) $current ? " checked='checked'" : '';
+			},
+			'admin_url'      => static fn( $path = '' ) => 'https://example.test/wp-admin/' . $path,
+			'esc_textarea'   => static fn( $text ) => htmlspecialchars( (string) $text, ENT_QUOTES ),
+		) as $name => $body ) {
+			if ( ! function_exists( $name ) ) {
+				eval( 'function ' . $name . '( ...$args ) { return ( $GLOBALS["__test_fn"]["' . $name . '"] )( ...$args ); }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- test-only stand-ins for core functions the harness lacks.
+			}
+
+			$GLOBALS['__test_fn'][ $name ] = $body;
+		}
+
+		$render = static function (): string {
+			ob_start();
+			\WPVIP\SSO\AdminIdps\render_form( array(), null, 0 );
+
+			return (string) ob_get_clean();
+		};
+
+		putenv( 'VIP_SAML_MANAGE_ROLES=false' );
+		$off = $render();
+		$this->assertStringContainsString( 'VIP_SAML_MANAGE_ROLES is off, so roles are not managed: this map is not applied, and an empty map changes no role of an existing account.', $off );
+		$this->assertStringNotContainsString( 'Empty means the default role only.', $off );
+
+		putenv( 'VIP_SAML_MANAGE_ROLES=true' );
+		$this->assertStringContainsString( 'Empty means the default role only.', $render() );
+	}
+
+	private function bind_to( int $user_id, string $entity ): void {
+		$GLOBALS['__wp_user_meta'][ $user_id ][ \WPVIP\SSO\Security\NAME_ID_IDP_META_KEY ] = $entity;
+	}
+
+	public function test_an_account_bound_under_an_entity_id_nothing_has_warns_with_the_count_and_the_recovery_command(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+		$b = Idps\all()['brand-b']['entity_id'];
+
+		$this->bind_to( 11, self::PRIMARY_ENTITY );
+		$this->bind_to( 12, $b );
+		$this->bind_to( 13, 'https://old-primary.example.test/entity' );
+		$this->bind_to( 14, 'https://older-primary.example.test/entity' );
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( '2 account(s) are bound under an entity ID that is not the primary identity provider\'s now', $check['message'] );
+		$this->assertStringContainsString( 'wp vip-sso bind <user> --replace --next-sign-in', $check['message'] );
+	}
+
+	public function test_no_stale_binding_no_warn_and_the_statement_is_one_capped_indexed_read(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+		$this->bind_to( 11, self::PRIMARY_ENTITY );
+		$this->bind_to( 12, Idps\all()['brand-b']['entity_id'] );
+		$GLOBALS['wpdb']->queries = array();
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertStringNotContainsString( 'bound under an entity ID', $check['message'] );
+
+		$statements = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, \WPVIP\SSO\Security\NAME_ID_IDP_META_KEY ) ) );
+
+		$this->assertCount( 1, $statements, 'one statement, not one per account or per IdP' );
+		$this->assertStringContainsString( 'FORCE INDEX (meta_key)', $statements[0] );
+		$this->assertStringEndsWith( ' LIMIT ' . \WPVIP\SSO\Preflight\STALE_BINDING_SCAN . ' ) AS t', $statements[0], 'the rows examined are bounded inside the derived table, not only the rows returned' );
+		$this->assertSame( 2, $check['detail']['stale_bindings_scanned'] );
+		$this->assertArrayNotHasKey( 'stale_bindings_truncated', $check['detail'] );
+	}
+
+	public function test_the_sql_bounds_the_rows_examined_with_an_inner_limit(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+		$this->bind_to( 11, self::PRIMARY_ENTITY );
+		$GLOBALS['wpdb']->queries = array();
+
+		run();
+
+		$statements = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'INSTR(' ) ) );
+
+		$this->assertCount( 1, $statements );
+		$this->assertMatchesRegularExpression( '/FROM \( SELECT meta_value FROM `wp_usermeta` FORCE INDEX \(meta_key\) WHERE meta_key = \'[^\']+\' LIMIT 5000 \) AS t$/', $statements[0] );
+		$this->assertSame( 5000, \WPVIP\SSO\Preflight\STALE_BINDING_SCAN );
+	}
+
+	public function test_the_truncated_flag_is_set_when_the_scan_limit_is_reached_and_a_clean_scan_makes_no_all_clear_claim(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+
+		for ( $i = 1; $i <= \WPVIP\SSO\Preflight\STALE_BINDING_SCAN; $i++ ) {
+			$this->bind_to( $i, self::PRIMARY_ENTITY );
+		}
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertSame( 'pass', $check['status'], 'nothing found: no warn' );
+		$this->assertTrue( $check['detail']['stale_bindings_truncated'] );
+		$this->assertSame( \WPVIP\SSO\Preflight\STALE_BINDING_SCAN, $check['detail']['stale_bindings_scanned'] );
+		$this->assertStringContainsString( 'The first 5000 identity bindings were checked', $check['message'] );
+		$this->assertStringNotContainsString( 'bound under an entity ID', $check['message'] );
+	}
+
+	public function test_stale_bindings_are_counted_up_to_the_cap(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+
+		for ( $i = 1; $i <= 40; $i++ ) {
+			$this->bind_to( 100 + $i, 'https://gone-' . $i . '.example.test/entity' );
+		}
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertStringContainsString( '25 or more account(s) are bound under an entity ID', $check['message'] );
+	}
+
+	public function test_a_registry_remembered_idp_and_a_stored_disabled_one_are_not_stale(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ), VIP_SSO_Test_Idps::entry( 'brand-c', array( 'enabled' => false ) ) ) );
+		$c = '';
+
+		foreach ( \WPVIP\SSO\Idps\stored() as $entry ) {
+			if ( 'brand-c' === $entry['key'] ) {
+				$c = $entry['entity_id'];
+			}
+		}
+
+		$this->bind_to( 21, $c );
+		$this->bind_to( 22, 'https://removed.example.test/entity' );
+		$GLOBALS['__wp_options']['vip_sso_idp_bound'] = array( 'https://removed.example.test/entity' => array( 'key' => 'removed', 'at' => time() ) );
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertStringNotContainsString( 'bound under an entity ID', $check['message'], 'a disabled entry and a remembered removed IdP are the identity_binding check\'s to name' );
+	}
+
+	public function test_the_stale_binding_read_never_runs_with_no_additional_idp_loaded_or_with_per_site_configs(): void {
+		$this->bind_to( 31, 'https://old-primary.example.test/entity' );
+		$GLOBALS['wpdb']->queries = array();
+
+		run();
+		$this->assertSame( array(), array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'INSTR(' ) ) ), 'no additional IdP: no statement' );
+
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_filters']      = array();
+		Idps\reset_request_state();
+		$GLOBALS['wpdb']->queries = array();
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertSame( array(), array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'INSTR(' ) ) ), 'per-site configs: each site has its own primary, nothing to compare' );
+		$this->assertStringNotContainsString( 'bound under an entity ID', $check['message'] );
+	}
+
 	// --- budget ---------------------------------------------------------------------
 
-	public function test_nine_additional_idps_add_no_blog_switch_and_no_query_to_a_network_run(): void {
+	public function test_nine_additional_idps_add_no_blog_switch_and_one_capped_query_to_a_network_run(): void {
 		$cost = static function ( array $entries ) {
 			$GLOBALS['__wp_is_multisite']       = true;
 			$GLOBALS['__wp_current_blog']       = 2;
@@ -365,8 +573,34 @@ class PreflightIdpsTest extends TestCase {
 		$this->assertSame( 'pass', $this->check( $nine['report'], 'idps' )['status'], 'all nine loaded' );
 		$this->assertSame( $none['switches'], $nine['switches'], 'no blog switch for nine IdPs' );
 		$this->assertSame( $none['home_url'], $nine['home_url'], 'no main-site URL lookup for them either' );
-		$this->assertSame( $none['queries'], $nine['queries'], 'no query' );
+		$this->assertSame( $none['queries'] + 1, $nine['queries'], 'one query more: the capped stale-binding count (PA-vip-sso-225), nothing per IdP' );
+		$this->assertSame( 1, count( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'INSTR(' ) ) ), 'and it is the one statement' );
 		$this->assertSame( 1, count( $nine['primed'] ), 'the options are still primed once' );
 		$this->assertContains( 'vip_sso_idps', $nine['primed'][0][1], 'the list rides the same priming read' );
+	}
+
+	public function test_an_entry_refused_for_a_weak_key_fails_idp_credentials_with_its_key_and_reason(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'rsa1024' ) ) ) ) ) );
+
+		$check = $this->check( run(), 'idp_credentials' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'Identity provider brand-b was not loaded', $check['message'] );
+		$this->assertStringContainsString( 'RSA 2048 bits', $check['message'] );
+	}
+
+	public function test_a_weak_entry_does_not_hide_a_loaded_one_in_idp_credentials(): void {
+		$this->store(
+			array(
+				VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'dsa' ) ) ) ),
+				VIP_SSO_Test_Idps::entry( 'brand-c' ),
+			)
+		);
+
+		$check = $this->check( run(), 'idp_credentials' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertArrayHasKey( 'brand-c', $check['detail']['idps'] );
+		$this->assertArrayNotHasKey( 'brand-b', $check['detail']['idps'] );
 	}
 }
