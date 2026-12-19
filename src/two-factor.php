@@ -90,6 +90,13 @@ const TRUST_META = '_vip_sso_2fa_trust';
 /** Per-site option: when this site entered `refuse` mode with two-factor required (the roll-out cut-off). */
 const REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
 
+/**
+ * Per-site option, autoloaded: the effective requirement state last recorded for this site,
+ * `refuse` (required and in `refuse` mode) or `off`. Compared on every load so a change of
+ * constant, VIP_SSO_CONFIG or environment variable is stamped on the next request (PA-vip-sso-221).
+ */
+const REQUIREMENT_FINGERPRINT_OPTION = 'vip_sso_2fa_requirement_fp';
+
 /** Session keys this feature owns. */
 const SESSION_COMPLETE  = 'vip_saml_2fa';
 const SESSION_SETUP     = 'vip_saml_2fa_setup';
@@ -107,6 +114,8 @@ function bootstrap() {
 	add_action( 'login_form_' . CHALLENGE_ACTION, __NAMESPACE__ . '\\handle_challenge' );
 	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
 	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
+	// First thing on every request kind (front end, admin, cron, CLI, REST), before any sign-in can read the time.
+	add_action( 'init', __NAMESPACE__ . '\\sync_requirement', 0 );
 	add_action( 'add_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_added', 10, 2 );
 	add_action( 'update_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_updated', 10, 2 );
 }
@@ -1256,32 +1265,64 @@ function tracking_trust() {
  * line: a provider enabled before it counts (provider_counts_here()). Turning
  * the requirement on in `enroll` mode does not start it, and neither does
  * leaving `refuse` and coming back: the time is the moment `required()` and
- * `unenrolled_mode() === 'refuse'` last became true together. The settings
- * screen records and clears it (note_requirement_change()); a constant,
- * VIP_SSO_CONFIG key or environment variable has no save event, so the first
- * time this site is seen in that state is recorded here, once (add_option
- * never overwrites, so the first writer wins).
+ * `unenrolled_mode() === 'refuse'` last became true together. It is recorded
+ * and cleared when the effective requirement changes, whatever the source: the
+ * settings screen on save (note_requirement_change()), and a constant,
+ * VIP_SSO_CONFIG key or environment variable on the next request of any kind
+ * (sync_requirement(), PA-vip-sso-221). This is a plain read and never
+ * writes: a time first recorded during someone's own sign-in would land after
+ * a factor they enrolled on a weaker sibling. A missing time (a failed write)
+ * reads as 0, so no row-bearing provider counts here until it is recorded.
  *
  * The option keeps its pre-release name (`vip_sso_2fa_required_since`).
  *
  * @return int
  */
 function required_since() {
-	$since = (int) get_option( REQUIRED_SINCE_OPTION, 0 );
+	return max( 0, (int) get_option( REQUIRED_SINCE_OPTION, 0 ) );
+}
 
-	if ( $since > 0 ) {
-		return $since;
+/**
+ * The effective requirement state for the fingerprint: `refuse` when this
+ * site is required and in `refuse` mode, else `off`.
+ *
+ * @return string
+ */
+function requirement_state() {
+	return ( required() && 'refuse' === unenrolled_mode() ) ? 'refuse' : 'off';
+}
+
+/**
+ * Record or clear the turn-on time when the effective requirement differs
+ * from the one last recorded (per-site mode only). One autoloaded read on an
+ * unchanged request and no write. The time is written first and the
+ * fingerprint second, so a failed write is retried on the next request;
+ * add_option never overwrites, so a racing request cannot move the time.
+ *
+ * @param bool $force Judge and write whatever the fingerprint says (a settings save).
+ */
+function sync_requirement( $force = false ) {
+	if ( ! tracks_enrollment() ) {
+		return;
 	}
 
-	if ( ! required() || 'refuse' !== unenrolled_mode() ) {
-		return 0;
+	$state = requirement_state();
+
+	if ( true !== $force && get_option( REQUIREMENT_FINGERPRINT_OPTION, '' ) === $state ) {
+		return;
 	}
 
-	$now = time();
+	if ( 'refuse' === $state ) {
+		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
 
-	add_option( REQUIRED_SINCE_OPTION, $now, '', 'no' );
+		if ( (int) get_option( REQUIRED_SINCE_OPTION, 0 ) < 1 ) {
+			return; // Not recorded: retry on the next request; trust stays closed meanwhile.
+		}
+	} else {
+		delete_option( REQUIRED_SINCE_OPTION );
+	}
 
-	return max( 1, (int) get_option( REQUIRED_SINCE_OPTION, $now ) );
+	update_option( REQUIREMENT_FINGERPRINT_OPTION, $state, true );
 }
 
 /**
@@ -1314,15 +1355,7 @@ function note_settings_updated( $old = null, $updated = null ) { // phpcs:ignore
  * so they count; enrollments made on a weaker sibling after it do not.
  */
 function note_requirement_change() {
-	if ( ! tracks_enrollment() ) {
-		return;
-	}
-
-	if ( required() && 'refuse' === unenrolled_mode() ) {
-		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
-	} else {
-		delete_option( REQUIRED_SINCE_OPTION );
-	}
+	sync_requirement( true );
 }
 
 /**

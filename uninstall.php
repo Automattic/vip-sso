@@ -121,6 +121,9 @@ const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_
  */
 const UNINSTALL_REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
 
+/** The per-site requirement fingerprint (TwoFactor\REQUIREMENT_FINGERPRINT_OPTION), deleted on every site. */
+const UNINSTALL_REQUIREMENT_FP_OPTION = 'vip_sso_2fa_requirement_fp';
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -186,6 +189,7 @@ function uninstall_delete_site_census() {
 	delete_option( UNINSTALL_ATTRIBUTES_MATCHED_OPTION );
 	delete_option( UNINSTALL_REWRITE_HEALED_OPTION );
 	delete_option( UNINSTALL_REQUIRED_SINCE_OPTION );
+	delete_option( UNINSTALL_REQUIREMENT_FP_OPTION );
 
 	// The managed SP keypair of this site (per-site mode and single sites).
 	Store\sp_keypair_delete_everywhere();

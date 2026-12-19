@@ -13,7 +13,7 @@
  * The hooks are the real bootstrap's. Two Factor is the stand-in in
  * tests/shims/two-factor-core.php. `$GLOBALS['__wp_options']` is shared by all
  * blogs in the shim, so on_site() clears the site's turn-on time and strict()
- * sets it.
+ * sets it. sync_requirement() (PA-vip-sso-221) records and clears it on a request.
  *
  * @package WPVIP\SSO\Tests
  */
@@ -24,6 +24,7 @@ use function WPVIP\SSO\TwoFactor\challenge_providers;
 use function WPVIP\SSO\TwoFactor\outcome_for;
 use function WPVIP\SSO\TwoFactor\required_since;
 use function WPVIP\SSO\TwoFactor\serve_challenge;
+use function WPVIP\SSO\TwoFactor\sync_requirement;
 use function WPVIP\SSO\TwoFactorSetup\confirm_form_token;
 use function WPVIP\SSO\TwoFactorSetup\run_confirm;
 
@@ -100,6 +101,7 @@ class TwoFactorTrustTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
+		$GLOBALS['__vip_env'] = [];
 		ini_set( 'error_log', (string) $this->previous_log );
 		@unlink( $this->log_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		unset( $GLOBALS['vip_sso_2fa_confirm_forms'], $GLOBALS['vip_sso_cookie_tokens'], $GLOBALS['vip_simple_saml_authenticating'], $GLOBALS['vip_sso_2fa_hold'], $_SERVER['REQUEST_METHOD'] );
@@ -111,7 +113,7 @@ class TwoFactorTrustTest extends TestCase {
 	private function on_site( int $blog, array $settings ): void {
 		$GLOBALS['__wp_current_blog']                      = $blog;
 		$GLOBALS['__wp_options'][ \WPVIP\SSO\OPTION_NAME ] = $settings;
-		unset( $GLOBALS['__wp_options']['vip_sso_2fa_required_since'] );
+		unset( $GLOBALS['__wp_options']['vip_sso_2fa_required_since'], $GLOBALS['__wp_options']['vip_sso_2fa_requirement_fp'] );
 	}
 
 	/** A refuse site that turned the requirement on at this time (default: well before now). */
@@ -129,7 +131,7 @@ class TwoFactorTrustTest extends TestCase {
 		$GLOBALS['__wp_filters'] = [];
 		\WPVIP\SSO\bootstrap();
 
-		$keep                    = [ 'attach_session_information', 'send_auth_cookies', 'wp_redirect', 'set_logged_in_cookie', 'update_user_metadata', 'add_user_metadata', 'add_option_vip_simple_saml_settings', 'update_option_vip_simple_saml_settings' ];
+		$keep                    = [ 'init', 'attach_session_information', 'send_auth_cookies', 'wp_redirect', 'set_logged_in_cookie', 'update_user_metadata', 'add_user_metadata', 'add_option_vip_simple_saml_settings', 'update_option_vip_simple_saml_settings' ];
 		$GLOBALS['__wp_filters'] = array_intersect_key( $GLOBALS['__wp_filters'], array_flip( $keep ) );
 
 		// Per-site mode is the default here: each site is its own service provider.
@@ -477,17 +479,13 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ) );
 	}
 
-	public function test_a_requirement_with_no_save_event_is_recorded_once_on_first_sight(): void {
-		$this->on_site( 3, [ 'require_2fa' => '1' ] );
+	public function test_a_plain_read_of_the_turn_on_time_never_writes_it(): void {
+		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		$GLOBALS['__wp_write_calls'] = [];
 
-		$first = required_since();
-		$this->assertGreaterThan( 0, $first );
-		$GLOBALS['__wp_option_rows'][ 3 ]['vip_sso_2fa_required_since']['value'] = $first - 50;
-		$this->assertSame( $first - 50, required_since(), 'read back, never rewritten' );
-
-		delete_option( 'vip_sso_2fa_required_since' );
-		$this->on_site( 3, [] );
-		$this->assertSame( 0, required_since(), 'not required: no time' );
+		$this->assertSame( 0, required_since(), 'PA-vip-sso-221: no first-read stamp' );
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ) );
 	}
 
 	public function test_r4_03_entering_refuse_mode_records_the_time_and_leaving_it_clears_it(): void {
@@ -547,12 +545,167 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
 	}
 
-	public function test_r4_03_first_sight_records_a_time_only_in_refuse_mode(): void {
+	public function test_r4_03_a_sync_records_a_time_only_in_refuse_mode(): void {
 		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ] );
+		sync_requirement();
 		$this->assertSame( 0, required_since(), 'enroll mode: no time' );
 
 		$this->on_site( 3, [ 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ] );
+		sync_requirement();
 		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	// --- PA-vip-sso-221: the time is recorded when the requirement changes, not on first read ---
+
+	/** Turn the requirement on through the Dashboard environment variable (no settings save). */
+	private function env_on( bool $on = true ): void {
+		$GLOBALS['__vip_env']['WPVIP_SSO_REQUIRE_2FA'] = $on ? 'true' : null;
+	}
+
+	public function test_221_the_real_bootstrap_syncs_on_init_before_anything_signs_in(): void {
+		$this->hooks();
+		$callbacks = $GLOBALS['__wp_filters']['init'][0] ?? [];
+
+		$this->assertContains( 'WPVIP\\SSO\\TwoFactor\\sync_requirement', $callbacks );
+	}
+
+	public function test_221_an_env_variable_turning_the_requirement_on_is_stamped_on_the_next_request(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+
+		$before = time();
+		sync_requirement();
+
+		$this->assertGreaterThanOrEqual( $before, required_since() );
+		$this->assertSame( 'refuse', get_option( 'vip_sso_2fa_requirement_fp' ) );
+		$this->assertTrue( $GLOBALS['__wp_option_autoload']['vip_sso_2fa_requirement_fp'] ?? false, 'the fingerprint is autoloaded' );
+	}
+
+	public function test_221_a_config_source_turning_the_requirement_on_is_stamped_on_the_next_request(): void {
+		add_filter(
+			'vip_simple_saml_config_source',
+			static fn( $value, $name ) => 'VIP_SAML_REQUIRE_2FA' === $name ? true : $value,
+			10,
+			2
+		);
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+
+		sync_requirement();
+
+		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	/**
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_221_a_constant_turning_the_requirement_on_is_stamped_on_the_next_request(): void {
+		define( 'VIP_SAML_REQUIRE_2FA', true );
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+
+		sync_requirement();
+
+		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	public function test_221_the_stamp_is_judged_like_a_settings_screen_change_for_a_sibling_enrollment(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		sync_requirement();
+		$at = required_since();
+		$this->assertGreaterThan( 0, $at );
+
+		// A user enrolls on a weaker sibling after the requirement took effect.
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->request_ends();
+
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since'] = $at - 10;
+
+		$this->assertSame( [], challenge_providers( $this->user() ) );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+	}
+
+	public function test_221_a_missing_stamp_fails_closed_and_a_read_cannot_stamp_after_an_enrollment(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->request_ends();
+
+		// The sync never ran (or its write failed): the enrollment above predates any stamp a read could make.
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+
+		$this->assertSame( [], challenge_providers( $this->user() ) );
+		$this->assertSame( 'refuse', outcome_for( $this->user() ) );
+		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'reading never writes' );
+	}
+
+	public function test_221_a_source_moving_the_site_off_refuse_clears_the_stamp_on_the_next_request(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		sync_requirement();
+		$this->assertGreaterThan( 0, required_since() );
+
+		$this->env_on( false );
+		sync_requirement();
+
+		$this->assertSame( 0, required_since() );
+		$this->assertSame( 'off', get_option( 'vip_sso_2fa_requirement_fp' ) );
+
+		// ...and a later turn-on starts a new time.
+		$this->env_on();
+		sync_requirement();
+		$this->assertGreaterThan( 0, required_since() );
+	}
+
+	public function test_221_an_unchanged_requirement_writes_nothing(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		sync_requirement();
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since'] = 12345;
+		$GLOBALS['__wp_write_calls']                           = [];
+
+		sync_requirement();
+		sync_requirement();
+
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( 12345, required_since(), 'the recorded time is kept' );
+
+		// An unchanged "off" site writes nothing either.
+		$this->on_site( 4, [] );
+		$this->env_on( false );
+		sync_requirement();
+		$GLOBALS['__wp_write_calls'] = [];
+		sync_requirement();
+		$this->assertSame( [], $GLOBALS['__wp_write_calls'] );
+	}
+
+	public function test_221_a_failed_stamp_write_leaves_the_fingerprint_so_the_next_request_retries(): void {
+		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
+		$this->env_on();
+		// A row the stamp cannot replace and that reads as no time: add_option() reports false.
+		$GLOBALS['__wp_options']['vip_sso_2fa_required_since'] = 0;
+
+		sync_requirement();
+
+		$this->assertSame( 0, required_since(), 'closed' );
+		$this->assertArrayNotHasKey( 'vip_sso_2fa_requirement_fp', $GLOBALS['__wp_options'], 'retried on the next request' );
+
+		unset( $GLOBALS['__wp_options']['vip_sso_2fa_required_since'] );
+		sync_requirement();
+		$this->assertGreaterThan( 0, required_since() );
+		$this->assertSame( 'refuse', get_option( 'vip_sso_2fa_requirement_fp' ) );
+	}
+
+	public function test_221_network_mode_and_single_site_sync_nothing(): void {
+		foreach ( [ 'network', 'single' ] as $mode ) {
+			$this->use_mode( $mode );
+			$this->env_on();
+			$GLOBALS['__wp_write_calls'] = [];
+
+			sync_requirement();
+
+			$this->assertSame( [], $GLOBALS['__wp_write_calls'], $mode );
+		}
 	}
 
 	public function test_network_mode_saves_record_no_turn_on_time(): void {
