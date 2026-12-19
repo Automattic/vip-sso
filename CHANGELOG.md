@@ -22,6 +22,13 @@
 ### Added
 
 - **Certificate fingerprints.** The identity providers screen and `wp vip-sso idp list` (a new `certificates` column) show each additional identity provider's certificate SHA-256 fingerprint and expiry date, to compare with the identity provider's console.
+### Added
+
+- **Preflight names three multiple-identity-provider risks.** With 2 or more identity providers loaded, the `idps` check warns when `VIP_SAML_REJECT_UNSOLICITED` is off, because any loaded identity provider can then post a response to a sign-in the site never started. It also warns, with a count and `wp vip-sso bind <user> --replace --next-sign-in`, when accounts are bound under an entity ID that is not the primary's now and that no loaded or remembered identity provider has (a primary whose entity ID changed). That read is one query that examines at most 5000 bindings (`detail.stale_bindings_truncated` says when there were more), made only when an additional identity provider is loaded and not with per-site configs. The `idp_roles` check says roles are not managed, and an empty role map changes no role, when `VIP_SAML_MANAGE_ROLES` is off.
+
+### Changed
+
+- **The Role map help text on the identity providers screen** says the map is not applied and an empty map changes no role when `VIP_SAML_MANAGE_ROLES` is off. With it on, the text is unchanged.
 
 ## 0.18.0 - 2026-12-17
 

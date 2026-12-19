@@ -90,6 +90,7 @@ class StaticGuardsTest extends TestCase {
 		'DROP TABLE IF EXISTS %i',
 		'SELECT user_id FROM %i FORCE INDEX (meta_key) WHERE meta_key IN (' . self::ROLE_HOLDER_KEYS . ') AND meta_value REGEXP %s LIMIT %d',
 		'SELECT 1 FROM %i FORCE INDEX (meta_key) WHERE meta_key = %s AND meta_value = %s LIMIT 1',
+		'SELECT COUNT(*) AS scanned, COALESCE( SUM( INSTR( %s, CONCAT( CHAR(10), t.meta_value, CHAR(10) ) ) = 0 ), 0 ) AS outside FROM ( SELECT meta_value FROM %i FORCE INDEX (meta_key) WHERE meta_key = %s ORDER BY umeta_id LIMIT %d ) AS t',
 	);
 
 	/** The section 4.1 schema, byte for byte, as the store's source holds it. */

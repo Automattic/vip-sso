@@ -50,6 +50,7 @@ use function WPVIP\SSO\Census\is_stale;
 use function WPVIP\SSO\Census\needs_recount;
 use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
+use function WPVIP\SSO\Identity\bound_idp_registry;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\operator_named_certs;
 use function WPVIP\SSO\Identity\loaded_entity_ids;
@@ -71,6 +72,7 @@ use function WPVIP\SSO\Security\rejects_unsolicited;
 use function WPVIP\SSO\Security\sign_in_start_client_budget;
 use function WPVIP\SSO\Security\sso_debug_enabled;
 use function WPVIP\SSO\SpKey\inspect as sp_key_inspect;
+use function WPVIP\SSO\Store\meta_values_outside;
 use function WPVIP\SSO\Store\network_options_to_prime as store_network_options_to_prime;
 use function WPVIP\SSO\Store\status as replay_store_status;
 use function WPVIP\SSO\Support\is_enabled as vip_support_enabled;
@@ -103,6 +105,7 @@ use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
 use const WPVIP\SSO\Idps\OPTION as IDPS_OPTION;
 use const WPVIP\SSO\Idps\PRIMARY as PRIMARY_IDP;
+use const WPVIP\SSO\Security\NAME_ID_IDP_META_KEY;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
 use const WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS;
@@ -3907,6 +3910,45 @@ function loaded_additional_idps() {
 	return array_diff_key( idps_all(), array( PRIMARY_IDP => true ) );
 }
 
+/** The most accounts the stale-binding warning counts; a larger answer is shown as "N or more" (PA-vip-sso-225). */
+const STALE_BINDING_CAP = 25;
+
+/** The most binding rows the stale-binding read examines, so its cost does not grow with the number of bound accounts. */
+const STALE_BINDING_SCAN = 5000;
+
+/**
+ * Accounts bound under an entity ID that is neither the primary's now, nor any
+ * loaded or stored additional identity provider's, nor one the bound-IdP
+ * registry remembers (VAL-I10: a primary whose entity ID changed after accounts
+ * were bound to it; with an additional IdP loaded, binding is scoped to the IdP
+ * it was made under, so they are locked out). One capped, indexed statement
+ * (Store\meta_values_outside()), run only when an additional identity provider
+ * is loaded. Null when it cannot be judged: per-site configs (each site has its
+ * own primary and the bindings are network-wide), a primary whose entity ID is
+ * not known here (a metadata filter supplies it), or a failed read.
+ *
+ * @return array{found: int, scanned: int, truncated: bool}|null As Store\meta_values_outside().
+ */
+function stale_primary_bindings() {
+	if ( per_site_mode() ) {
+		return null;
+	}
+
+	$primary = idps_primary();
+	$known   = array_merge( array( (string) ( $primary['entity_id'] ?? '' ) ), array_map( 'strval', (array) ( $primary['entity_ids'] ?? array() ) ), loaded_entity_ids(), array_map( 'strval', array_keys( bound_idp_registry() ) ) );
+
+	foreach ( idps_stored() as $entry ) {
+		$known[] = (string) ( $entry['entity_id'] ?? '' );
+	}
+
+	// No entity ID for the primary means the check cannot tell its bindings from stale ones.
+	if ( '' === (string) ( $primary['entity_id'] ?? '' ) && array() === (array) ( $primary['entity_ids'] ?? array() ) ) {
+		return null;
+	}
+
+	return meta_values_outside( NAME_ID_IDP_META_KEY, array_values( array_filter( $known, 'strlen' ) ), STALE_BINDING_SCAN );
+}
+
 /**
  * idps: the additional identity provider list as a whole. An entry the
  * registry refused is a failure with its reason (the entry is not loaded, so
@@ -3969,22 +4011,45 @@ function check_idps() {
 		if ( $downgrades ) {
 			$warns[] = sprintf( '%s is on, and a security downgrade applies to every identity provider, not only the one that needed it: %d additional identity provider(s) are trusted on these terms too.', implode( ', ', $downgrades ), count( $loaded ) );
 		}
+
+		// PA-vip-sso-225: with 2 or more identity providers loaded and no start record kept, any of them can post a response the site did not ask for.
+		if ( ! rejects_unsolicited() ) {
+			$warns[] = sprintf( 'VIP_SAML_REJECT_UNSOLICITED is off and %d identity providers are loaded (the primary and %d additional), so any of them can post a response to a sign-in this site never started, and the site accepts it. Turn VIP_SAML_REJECT_UNSOLICITED on, unless a site depends on sign-in that starts at an identity provider.', count( $loaded ) + 1, count( $loaded ) );
+		}
+
+		$stale = stale_primary_bindings();
+		$found = null === $stale ? 0 : min( $stale['found'], STALE_BINDING_CAP );
+
+		if ( $found > 0 ) {
+			$warns[] = sprintf(
+				'%s account(s) are bound under an entity ID that is not the primary identity provider\'s now and that no loaded identity provider has, so they cannot sign in with SSO while an additional identity provider is loaded (binding is scoped to the identity provider it was made under). Move each one: wp vip-sso bind <user> --replace --next-sign-in.',
+				$found >= STALE_BINDING_CAP ? STALE_BINDING_CAP . ' or more' : (string) $found
+			);
+		}
 	}
 
-	$detail = array(
+	$detail  = array(
 		'source'   => idps_source(),
 		'loaded'   => array_keys( $loaded ),
 		'disabled' => $disabled,
 		'rejected' => $rejected,
 	);
+	$summary = sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) );
 
-	return resolve(
-		'idps',
-		$fails,
-		$warns,
-		sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) ),
-		$detail
-	);
+	if ( isset( $stale ) && null !== $stale ) {
+		$detail['stale_bindings_scanned'] = $stale['scanned'];
+
+		if ( $stale['truncated'] ) {
+			$detail['stale_bindings_truncated'] = true;
+
+			// No all-clear: only the first rows were looked at.
+			if ( 0 === $stale['found'] ) {
+				$summary .= sprintf( ' The first %d identity bindings were checked for an entity ID that no identity provider has; there are more, so the rest were not checked.', STALE_BINDING_SCAN );
+			}
+		}
+	}
+
+	return resolve( 'idps', $fails, $warns, $summary, $detail );
 }
 
 /**
@@ -4111,7 +4176,9 @@ function check_idp_roles() {
 		}
 
 		if ( array() === $view['map'] && '' !== $view['attribute'] ) {
-			$warns[] = sprintf( '%s a group attribute (%s) is set but the role map is empty, so every user gets the default role.', $prefix, $view['attribute'] );
+			$warns[] = false === $manage
+				? sprintf( '%s a group attribute (%s) is set but the role map is empty, and VIP_SAML_MANAGE_ROLES is off, so roles are not managed and an empty map changes no role of an existing account.', $prefix, $view['attribute'] )
+				: sprintf( '%s a group attribute (%s) is set but the role map is empty, so every user gets the default role.', $prefix, $view['attribute'] );
 		}
 
 		$detail[ $key ] = array(
@@ -4120,6 +4187,7 @@ function check_idp_roles() {
 			'missing_roles'     => $found['missing'],
 			'privileged_groups' => $found['privileged'],
 			'default_role_only' => array() === $view['map'],
+			'roles_managed'     => false !== $manage,
 		);
 	}
 
