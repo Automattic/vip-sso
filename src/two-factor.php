@@ -101,7 +101,7 @@ const SECRET_METAS = array(
  * The secret meta to provider map in force: SECRET_METAS, then the
  * `vip_sso_2fa_secret_metas` filter, so a site that loads another provider
  * names the user meta that holds its secret. Entries that are not a non-empty
- * string pair are dropped. Site code is trusted.
+ * string pair, and any key that starts `_vip_sso_`, are dropped. Site code is trusted.
  *
  * @return array<string,string> Meta key => provider key.
  */
@@ -115,7 +115,8 @@ function secret_metas() {
 	$out   = array();
 
 	foreach ( (array) $metas as $meta => $provider ) {
-		if ( is_string( $meta ) && '' !== $meta && is_string( $provider ) && '' !== $provider ) {
+		// The plugin's own metas (`_vip_sso_`) are never a provider secret: mapping the trust row recurses (PA-vip-sso-231, V2-02).
+		if ( is_string( $meta ) && '' !== $meta && 0 !== strpos( $meta, '_vip_sso_' ) && is_string( $provider ) && '' !== $provider ) {
 			$out[ $meta ] = $provider;
 		}
 	}
@@ -166,8 +167,12 @@ const REQUIREMENT_FINGERPRINT_OPTION = 'vip_sso_2fa_requirement_fp';
 /** Fingerprint prefix: the requirement was read as off from a non-settings source at the time that follows, and the turn-on time is being kept. */
 const REQUIREMENT_OFF_PENDING = 'off@';
 
+/** Fingerprint prefix: the mode was read as `enroll` from a non-settings source at the time that follows, and the turn-on time is being kept. */
+const REQUIREMENT_ENROLL_PENDING = 'enroll@';
+
 /** Seconds a constant, VIP_SSO_CONFIG key or environment variable must read the requirement as off, without a break, before the turn-on time is cleared. */
 const REQUIREMENT_OFF_GRACE = 86400;
+// The same window covers `enroll` read from such a source (PA-vip-sso-231, V2-01).
 
 /** Most sites of a user stamped before a new factor is dated (stamp_sibling_requirements()). */
 const SIBLING_SYNC_MAX_SITES = 100;
@@ -1452,11 +1457,13 @@ function requirement_state() {
  * racing request or a stale cache cannot move it.
  *
  * The `enroll` state is its own: a site that requires two-factor but lets
- * people without a factor enroll clears the time at once and records
+ * people without a factor enroll clears the time (at once on a settings save;
+ * from a constant, VIP_SSO_CONFIG key or environment variable only after
+ * REQUIREMENT_OFF_GRACE seconds of continuous `enroll`, recorded as
+ * `enroll@<time>`, audit line `two_factor_requirement_enroll_pending`) and records
  * `enroll`, and the move back to `refuse` stamps a new time, after every
  * factor enrolled in between, so those factors count (PR-182-04). Only the
- * settings screen (`$force`, a save by an administrator) and `enroll` clear the
- * time at once. A constant, VIP_SSO_CONFIG key or environment variable that
+ * settings screen (`$force`, a save by an administrator) clears the time at once. A constant, VIP_SSO_CONFIG key or environment variable that
  * reads the requirement as off keeps the time and records when it was first
  * seen off, in the fingerprint (`off@<time>`, audit line
  * `two_factor_requirement_off_pending`); the time is cleared only after
@@ -1492,9 +1499,23 @@ function sync_requirement( $force = false ) {
 	} elseif ( 'enroll' === $state ) {
 		// A site that lets people enroll holds no turn-on time: it keeps trust on first use, so the
 		// factors enrolled while it is in `enroll` mode must be older than the time `refuse` stamps
-		// when the site goes back (PR-182-04). An `off` flap keeps the time (PR-181-03); this does not.
-		delete_option( REQUIRED_SINCE_OPTION );
-		$next = 'enroll';
+		// when the site goes back (PR-182-04). A settings save clears it at once. A constant,
+		// VIP_SSO_CONFIG key or environment variable gets the grace `off` gets: one request that reads
+		// `enroll` (an old container, per-request site code) must not move the time (V2-01).
+		$enroll_since = enroll_since_in( $fingerprint );
+
+		if ( true !== $force && $enroll_since > 0 && time() - $enroll_since < REQUIREMENT_OFF_GRACE ) {
+			return; // Still inside the window: the time stays, no write.
+		}
+
+		if ( true !== $force && 0 === $enroll_since && required_since() > 0 ) {
+			$next = REQUIREMENT_ENROLL_PENDING . time();
+
+			log_event( 'two_factor_requirement_enroll_pending', array( 'site_id' => (int) get_current_blog_id() ) );
+		} else {
+			delete_option( REQUIRED_SINCE_OPTION );
+			$next = 'enroll';
+		}
 	} elseif ( true === $force ) {
 		// A save of the settings screen: an administrator's decision, cleared at once.
 		delete_option( REQUIRED_SINCE_OPTION );
@@ -1530,6 +1551,21 @@ function off_since_in( $fingerprint ) {
 	}
 
 	return max( 0, (int) substr( $fingerprint, strlen( REQUIREMENT_OFF_PENDING ) ) );
+}
+
+/**
+ * The time a fingerprint says the mode was first read as `enroll`, 0 when it
+ * does not say so.
+ *
+ * @param string $fingerprint Stored fingerprint.
+ * @return int
+ */
+function enroll_since_in( $fingerprint ) {
+	if ( 0 !== strpos( $fingerprint, REQUIREMENT_ENROLL_PENDING ) ) {
+		return 0;
+	}
+
+	return max( 0, (int) substr( $fingerprint, strlen( REQUIREMENT_ENROLL_PENDING ) ) );
 }
 
 /**
