@@ -124,6 +124,7 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 
 ## Open follow-ups (low or informational)
 
+- Multiple identity providers (red team 0.18.3, PR-183-02): when the registry is first loaded inside the primary's `wpsimplesaml_idp_metadata_xml` filter, the entity ID collision check sees only the primary entity IDs from callbacks up to the plugin's own (priority 11). An entry that reuses an entity ID a callback at priority 12 or later supplies loads and is memoized for that request (status display and login-screen buttons). Every `/sso/` route loads the registry outside the filter first (`refuse_unavailable_idp` at `template_redirect` 8), and the save and preflight read the full chain, so it is not reachable at sign-in. A fix is to skip the memo on a nested load, or to re-check entity IDs at the last metadata callback.
 
 - The matched attribute names are stored in an autoloaded option that can be rewritten on sign-ins with differing attribute sets. Names only; it should be written only when the set grows.
 - The single logout own-address check reads a metadata `Location` but not `ResponseLocation`, and knows only the site's home host.

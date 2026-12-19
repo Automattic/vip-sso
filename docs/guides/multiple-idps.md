@@ -251,7 +251,7 @@ The IdP is not offered on this site. Run `wp vip-sso idp list` and read the `sta
 | Reason | What to do |
 |---|---|
 | `key_duplicate` | Two entries use the same key. Both are skipped. Give one a new key. |
-| `entity_id_duplicate` | Two entries, or an entry and the primary IdP, use the same entity ID. Both are skipped. |
+| `entity_id_duplicate` | Two entries, or an entry and the primary IdP, use the same entity ID. Both are skipped. One limit: when the registry is first loaded inside the primary's `wpsimplesaml_idp_metadata_xml` filter, the check sees the primary entity IDs from the callbacks up to the plugin's own (priority 11), so an entry that reuses an entity ID only a later callback supplies can load for that one request. Every `/sso/` route loads the registry outside the filter first, and the save on the screen and `wp vip-sso preflight` read the full chain, so such an entry is skipped at sign-in and refused at save. |
 | `domain_overlap` | Two IdPs list the same email domain, or an entry lists a domain the primary lists. Both are skipped. |
 | `binding_off` | `VIP_SAML_IDENTITY_BINDING` is `off`. Set it to `strict` or `first-login`. |
 | `cap` | There are more than 9 additional IdPs. |
