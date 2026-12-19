@@ -1547,7 +1547,8 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
  */
 function record_counted_removal( $user_id, array $removed ) {
 	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array();
-	$actor  = (int) $user_id === (int) get_current_user_id() ? get_userdata( $user_id ) : false;
+	$own    = (int) get_current_user_id();
+	$actor  = $own === (int) $user_id ? get_userdata( $user_id ) : false;
 
 	if ( ! $actor || ! $tokens || ! class_exists( 'WP_Session_Tokens' ) ) {
 		return;
@@ -1599,7 +1600,7 @@ function counted_record_stands( array $session ) {
 		&& (int) ( $record['site'] ?? 0 ) === (int) get_current_blog_id()
 		&& (int) ( $record['until'] ?? 0 ) >= time()
 		&& '' !== (string) ( $record['provider'] ?? '' )
-		&& (string) $record['provider'] === (string) ( $session['two-factor-provider'] ?? '' );
+		&& (string) ( $session['two-factor-provider'] ?? '' ) === (string) $record['provider'];
 }
 
 /**
