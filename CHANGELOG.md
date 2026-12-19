@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The identity provider registry reads the primary's filter-supplied entity IDs once per load.** With a metadata-only primary, the `wpsimplesaml_idp_metadata_xml` chain ran once per enabled additional identity provider (up to 9) on every registry load. It now runs once, in `load()`, before the build. A site callback on that filter that reads the registry gets a clean, uncached, primary-only answer, and a registry is never cached without the entity ID collision check. (PA-vip-sso-229, verify R2-01, R2-02, R2-03)
+
 ## 0.18.1 - 2026-12-18
 
 A patch release that fixes low and informational findings from the 0.17.0 and 0.18.0 reviews, in two-factor authentication after SSO and in additional identity providers. A site that uses neither sees no change in behavior, with one exception: on a network in per-site mode, each site writes one small autoloaded option (`vip_sso_2fa_requirement_fp`) on its first request after the upgrade. The new preflight warnings apply only to sites with an additional identity provider loaded.
