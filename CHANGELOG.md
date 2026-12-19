@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Preflight names three multiple-identity-provider risks.** With 2 or more identity providers loaded, the `idps` check warns when `VIP_SAML_REJECT_UNSOLICITED` is off, because any loaded identity provider can then post a response to a sign-in the site never started. It also warns, with a count and `wp vip-sso bind <user> --replace --next-sign-in`, when accounts are bound under an entity ID that is not the primary's now and that no loaded or remembered identity provider has (a primary whose entity ID changed). That read is one capped, indexed query, made only when an additional identity provider is loaded and not with per-site configs. The `idp_roles` check says roles are not managed, and an empty role map changes no role, when `VIP_SAML_MANAGE_ROLES` is off.
+
+### Changed
+
+- **The Role map help text on the identity providers screen** says the map is not applied and an empty map changes no role when `VIP_SAML_MANAGE_ROLES` is off. With it on, the text is unchanged.
+
 ## 0.18.0 - 2026-12-17
 
 VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. Two-factor authentication after SSO shipped in 0.17.0, below. Read [Use more than one identity provider](docs/guides/multiple-idps.md).

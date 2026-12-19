@@ -788,6 +788,51 @@ function meta_value_held( string $meta_key, string $meta_value ): ?bool {
 }
 
 /**
+ * How many accounts have a user meta row with this key whose value is not one
+ * of the given values, counted up to a cap: one `SELECT user_id ... LIMIT`
+ * on the table's `meta_key` index, which the statement names. The values go in
+ * as one newline-delimited string the statement looks the row's value up in
+ * (an entity ID is trimmed text with no line break), so the statement text is
+ * fixed whatever the list's length. Stops at the cap, so a site with many
+ * stale rows reads at most `$limit` of them. For Preflight\check_idps(): the
+ * accounts bound under an entity ID that nothing loaded or remembered has.
+ * Arguments come from the plugin's own configuration, never request text.
+ *
+ * @param string   $meta_key Meta key; non-empty.
+ * @param string[] $known    Values that do not count; non-empty, none empty or holding a line break.
+ * @param int      $limit    Most rows to read; at least 1.
+ * @return int|null Rows found, at most $limit; null on invalid input or any error.
+ */
+function meta_values_outside( string $meta_key, array $known, int $limit ): ?int {
+	global $wpdb;
+
+	reads_to_primary();
+
+	$known = array_values( array_unique( array_map( 'strval', $known ) ) );
+
+	if ( ! is_object( $wpdb ) || '' === $meta_key || array() === $known || $limit < 1 || ! is_string( $wpdb->usermeta ?? null ) || '' === $wpdb->usermeta ) {
+		return null;
+	}
+
+	foreach ( $known as $value ) {
+		if ( '' === $value || false !== strpbrk( $value, "\r\n" ) ) {
+			return null;
+		}
+	}
+
+	$list = "\n" . implode( "\n", $known ) . "\n";
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- read-only, capped count on WordPress's user meta table for a preflight warning; WP_User_Query adds found-rows counting and ordering and runs user filters, and the answer must be current (R13 fence).
+	$rows = $wpdb->get_col( $wpdb->prepare( 'SELECT user_id FROM %i FORCE INDEX (meta_key) WHERE meta_key = %s AND INSTR( %s, CONCAT( CHAR(10), meta_value, CHAR(10) ) ) = 0 LIMIT %d', $wpdb->usermeta, $meta_key, $list, $limit ) );
+
+	if ( ! is_array( $rows ) || '' !== (string) $wpdb->last_error ) {
+		return null;
+	}
+
+	return min( count( $rows ), $limit );
+}
+
+/**
  * Whether a table exists. A failed query reads as missing.
  *
  * @internal

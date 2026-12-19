@@ -842,7 +842,7 @@ function render_form( array $stash, $entry, $count ) {
 		),
 		__( 'Roles', 'vip-sso' )             => array(
 			array( 'role_attribute', __( 'Group attribute (optional)', 'vip-sso' ), 'text', '', false ),
-			array( 'role_map', __( 'Role map (optional JSON)', 'vip-sso' ), 'area', __( 'For example {"Editors":"editor"}. Empty means the default role only.', 'vip-sso' ), false ),
+			array( 'role_map', __( 'Role map (optional JSON)', 'vip-sso' ), 'area', false === \WPVIP\SSO\env_flag( 'VIP_SAML_MANAGE_ROLES', false ) ? __( 'For example {"Editors":"editor"}. VIP_SAML_MANAGE_ROLES is off, so roles are not managed: this map is not applied, and an empty map changes no role of an existing account.', 'vip-sso' ) : __( 'For example {"Editors":"editor"}. Empty means the default role only.', 'vip-sso' ), false ),
 		),
 	);
 

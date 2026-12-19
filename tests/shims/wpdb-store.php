@@ -503,6 +503,8 @@ class VIP_SSO_Test_Store_Wpdb {
 			$kind = 'role_holders';
 		} elseif ( preg_match( "/^SELECT 1 FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key = '((?:[^'\\\\]|\\\\.)*)' AND meta_value = '((?:[^'\\\\]|\\\\.)*)' LIMIT 1$/", $sql, $m ) ) {
 			$kind = 'meta_holder';
+		} elseif ( preg_match( "/^SELECT user_id FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key = '((?:[^'\\\\]|\\\\.)*)' AND INSTR\\( '((?:[^'\\\\]|\\\\.)*)', CONCAT\\( CHAR\\(10\\), meta_value, CHAR\\(10\\) \\) \\) = 0 LIMIT (\\d+)$/", $sql, $m ) ) {
+			$kind = 'meta_outside';
 		} else {
 			throw new LogicException( 'wpdb-store shim: unrecognized statement: ' . $sql );
 		}
@@ -556,6 +558,35 @@ class VIP_SSO_Test_Store_Wpdb {
 			}
 
 			$this->at( 'store:meta_holder:after' );
+
+			return $result;
+		}
+
+		if ( 'meta_outside' === $kind ) {
+			if ( $m[1] !== $this->usermeta ) {
+				throw new LogicException( 'wpdb-store shim: statement on the wrong table: ' . $sql );
+			}
+
+			// The statement names the index: without it the query fails.
+			if ( ! $this->usermeta_meta_key_index ) {
+				$this->index_missing_hit = true;
+				return false;
+			}
+
+			// An account's row whose value is not a line of the list (a case-insensitive match, as the column's collation), up to the limit.
+			$key    = stripslashes( $m[2] );
+			$list   = stripslashes( $m[3] );
+			$result = array();
+
+			foreach ( (array) ( $GLOBALS['__wp_user_meta'] ?? array() ) as $id => $meta ) {
+				if ( isset( $meta[ $key ] ) && is_string( $meta[ $key ] ) && false === stripos( $list, "\n" . $meta[ $key ] . "\n" ) ) {
+					$result[] = (string) $id;
+				}
+
+				if ( count( $result ) >= (int) $m[4] ) {
+					break;
+				}
+			}
 
 			return $result;
 		}

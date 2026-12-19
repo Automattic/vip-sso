@@ -222,9 +222,9 @@ wp vip-sso preflight
 
 | Check | What it reports |
 |---|---|
-| `idps` | A failure for each entry that did not load, with the reason, and a warning when an escape hatch that applies to every IdP is on. |
+| `idps` | A failure for each entry that did not load, with the reason, and a warning when an escape hatch that applies to every IdP is on, when `VIP_SAML_REJECT_UNSOLICITED` is off with 2 or more IdPs loaded, or when accounts are bound under an entity ID that is not the primary's now and that no IdP has (a changed primary entity ID). Move those accounts with `wp vip-sso bind <user> --replace --next-sign-in`. The last check makes one capped query and runs only while an additional IdP is loaded, and not with per-site configs. |
 | `idp_credentials` | A failure for a certificate that cannot be read or has expired, and a warning inside the warning window, for each IdP. |
-| `idp_roles` | A failure for a role that does not exist, and warnings for administrator-level and Super Admin mappings, a role map the site switch turns off, and a group attribute with no map. |
+| `idp_roles` | A failure for a role that does not exist, and warnings for administrator-level and Super Admin mappings, a role map the site switch turns off, and a group attribute with no map (with `VIP_SAML_MANAGE_ROLES` off it says roles are not managed). |
 
 The `vip-sso/status` ability lists the IdPs in `idps` and counts the rejected entries in `idps_rejected`.
 
