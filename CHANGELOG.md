@@ -12,6 +12,7 @@
 ### Fixed
 
 - **The elliptic curve certificate warning shows once, only after the save that earned it.** The warning on the SSO identity providers screen came from `vip_sso_idp_warn=ec` in the address, so a typed or shared address could show it. It is now kept for the administrator and the site that saved, shown on the next load of the screen, and gone on reload. An axe check covers the screen with the warning shown. (PA-vip-sso-232, verify 0.18.2 r1 info)
+- **The identity provider registry applies the primary's metadata filter once per request in every list shape.** With additional identity providers listed and a metadata-only primary, the plugin's own callback on `wpsimplesaml_idp_metadata_xml` loaded the registry from inside the filter, and the registry applied the whole chain again to check entity ID collisions. The nested read now takes the entity IDs from the value the chain had reached at the plugin's callback (the paste box and site callbacks at priority 10 or earlier), so the filter runs once. A list holding only disabled entries no longer reads the filter at load at all. The save path and `wp vip-sso preflight` still read the full chain. (PA-vip-sso-233, verify 0.18.2 r1 V1-01 and r2 V2-03)
 
 ### Docs
 

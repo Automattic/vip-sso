@@ -191,7 +191,10 @@ function load() {
 	// site callback on the filter is not served the placeholder (R2-01, R2-02).
 	// Only when there is an entry to check: a site with no additional identity
 	// provider runs the metadata filter no more often than 0.18.1 did.
-	$filter_ids = array() === $list ? array() : primary_filter_entity_ids();
+	// Not at all when no entry is enabled: a disabled entry takes no entity ID
+	// (build() checks enabled entries only), so the read would buy nothing
+	// (PA-vip-sso-233, verify r2 V2-03).
+	$filter_ids = has_enabled_entry( $list ) ? primary_filter_entity_ids() : array();
 
 	// While building, a re-entrant read sees no additional IdP: fail closed.
 	$memo['load'][ $blog ] = array(
@@ -203,6 +206,52 @@ function load() {
 	$memo['load'][ $blog ] = build( array_slice( array_values( $list ), 0, MAX_RAW_LIST ), $source, $filter_ids );
 
 	return $memo['load'][ $blog ];
+}
+
+/**
+ * Whether any raw entry would be enabled once normalized (normalize() reads
+ * `enabled` the same way). A non-array entry is rejected there and counts for
+ * nothing here.
+ *
+ * @param array $raw_list Raw entries.
+ * @return bool
+ */
+function has_enabled_entry( array $raw_list ) {
+	foreach ( $raw_list as $raw ) {
+		if ( is_array( $raw ) && ( ! isset( $raw['enabled'] ) || true === $raw['enabled'] ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Run a callback while the metadata filter's value so far is known to the
+ * registry. The plugin's own callback on `wpsimplesaml_idp_metadata_xml` calls
+ * this around the read that may load the registry for the first time in a
+ * request. primary_filter_entity_ids() then takes the entity IDs from that
+ * value instead of applying the filter again from inside its own
+ * application (PA-vip-sso-233, verify r1 V1-01 rest): the filter runs once.
+ * The value is what the callbacks before the plugin's (the paste box and
+ * site callbacks at priority 10 or earlier) supplied; the previous value is
+ * put back after, so a nested read keeps its own.
+ *
+ * @param mixed    $xml      The chain's value at the plugin's callback.
+ * @param callable $callback Run with no arguments.
+ * @return mixed The callback's result.
+ */
+function with_outer_metadata( $xml, callable $callback ) {
+	$memo     = &memo();
+	$previous = $memo['outer_metadata'] ?? null;
+
+	$memo['outer_metadata'] = is_string( $xml ) ? $xml : null;
+
+	try {
+		return $callback();
+	} finally {
+		$memo['outer_metadata'] = $previous;
+	}
 }
 
 /**
@@ -468,6 +517,13 @@ function primary_filter_entity_ids() {
 
 	if ( ! empty( $memo['reading_filter_ids'] ) || '' !== primary()['entity_id'] ) {
 		return array();
+	}
+
+	// Called from inside the filter's own application by the plugin's callback:
+	// that application's value so far already supplies the IDs, so do not
+	// apply the filter again (PA-vip-sso-233).
+	if ( isset( $memo['outer_metadata'] ) ) {
+		return entities_of( array( $memo['outer_metadata'] ) );
 	}
 
 	$memo['reading_filter_ids'] = true;
