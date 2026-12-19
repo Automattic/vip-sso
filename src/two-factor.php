@@ -112,6 +112,15 @@ const REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
  */
 const REQUIREMENT_FINGERPRINT_OPTION = 'vip_sso_2fa_requirement_fp';
 
+/** Fingerprint prefix: the requirement was read as off from a non-settings source at the time that follows, and the turn-on time is being kept. */
+const REQUIREMENT_OFF_PENDING = 'off@';
+
+/** Seconds a constant, VIP_SSO_CONFIG key or environment variable must read the requirement as off, without a break, before the turn-on time is cleared. */
+const REQUIREMENT_OFF_GRACE = 86400;
+
+/** Most sites of a user stamped before a new factor is dated (stamp_sibling_requirements()). */
+const SIBLING_SYNC_MAX_SITES = 100;
+
 /** Session keys this feature owns. */
 const SESSION_COMPLETE  = 'vip_saml_2fa';
 const SESSION_SETUP     = 'vip_saml_2fa_setup';
@@ -1343,10 +1352,12 @@ function tracking_trust() {
  * the requirement on in `enroll` mode does not start it, and neither does
  * leaving `refuse` and coming back: the time is the moment `required()` and
  * `unenrolled_mode() === 'refuse'` last became true together. It is recorded
- * and cleared when the effective requirement changes, whatever the source: the
- * settings screen on save (note_requirement_change()), and a constant,
- * VIP_SSO_CONFIG key or environment variable on the next request of any kind
- * (sync_requirement(), PA-vip-sso-221). This is a plain read and never
+ * when the effective requirement turns on, whatever the source: the settings
+ * screen on save (note_requirement_change(), which also clears it at once), and
+ * a constant, VIP_SSO_CONFIG key or environment variable on the next request of
+ * any kind (sync_requirement(), PA-vip-sso-221), or before a factor is dated on
+ * a sibling (stamp_sibling_requirements()). A non-settings source that reads the
+ * requirement off clears it only after 24 hours of continuous off (PA-vip-sso-228). This is a plain read and never
  * writes: a time first recorded during someone's own sign-in would land after
  * a factor they enrolled on a weaker sibling. A missing time (a failed write)
  * reads as 0, so no row-bearing provider counts here until it is recorded.
@@ -1370,11 +1381,24 @@ function requirement_state() {
 }
 
 /**
- * Record or clear the turn-on time when the effective requirement differs
- * from the one last recorded (per-site mode only). One autoloaded read on an
+ * Record or move the turn-on time when the effective requirement differs from
+ * the one last recorded (per-site mode only). One autoloaded read on an
  * unchanged request and no write. The time is written first and the
- * fingerprint second, so a failed write is retried on the next request;
- * add_option never overwrites, so a racing request cannot move the time.
+ * fingerprint second, so a failed write is retried on the next request; the
+ * time is only ever added when no row exists (stamp_required_since()), so a
+ * racing request or a stale cache cannot move it.
+ *
+ * Only the settings screen (`$force`, a save by an administrator) clears the
+ * time at once. A constant, VIP_SSO_CONFIG key or environment variable that
+ * reads the requirement as off keeps the time and records when it was first
+ * seen off, in the fingerprint (`off@<time>`, audit line
+ * `two_factor_requirement_off_pending`); the time is cleared only after
+ * REQUIREMENT_OFF_GRACE seconds of continuous off. Reading it as `refuse`
+ * again inside that window keeps the original time, so one request on an old
+ * container, a rolling deploy or a request-dependent source cannot move the
+ * time past a factor enrolled on a weaker sibling (PA-vip-sso-228, PR-181-03).
+ * The pending time rides in the autoloaded fingerprint, so an ordinary request
+ * still reads one option.
  *
  * @param bool $force Judge and write whatever the fingerprint says (a settings save).
  */
@@ -1383,23 +1407,112 @@ function sync_requirement( $force = false ) {
 		return;
 	}
 
-	$state = requirement_state();
+	$state       = requirement_state();
+	$fingerprint = (string) get_option( REQUIREMENT_FINGERPRINT_OPTION, '' );
 
-	if ( true !== $force && get_option( REQUIREMENT_FINGERPRINT_OPTION, '' ) === $state ) {
+	if ( true !== $force && $fingerprint === $state ) {
 		return;
 	}
 
-	if ( 'refuse' === $state ) {
-		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
+	$off_since = off_since_in( $fingerprint );
 
-		if ( (int) get_option( REQUIRED_SINCE_OPTION, 0 ) < 1 ) {
+	if ( 'refuse' === $state ) {
+		if ( ! stamp_required_since() ) {
 			return; // Not recorded: retry on the next request; trust stays closed meanwhile.
 		}
-	} else {
+
+		$next = 'refuse';
+	} elseif ( true === $force ) {
+		// A save of the settings screen: an administrator's decision, cleared at once.
 		delete_option( REQUIRED_SINCE_OPTION );
+		$next = 'off';
+	} elseif ( $off_since > 0 ) {
+		if ( time() - $off_since < REQUIREMENT_OFF_GRACE ) {
+			return; // Still inside the window: the time stays, no write.
+		}
+
+		delete_option( REQUIRED_SINCE_OPTION );
+		$next = 'off';
+	} elseif ( required_since() > 0 ) {
+		$next = REQUIREMENT_OFF_PENDING . time();
+
+		log_event( 'two_factor_requirement_off_pending', array( 'site_id' => (int) get_current_blog_id() ) );
+	} else {
+		$next = 'off';
 	}
 
-	update_option( REQUIREMENT_FINGERPRINT_OPTION, $state, true );
+	update_option( REQUIREMENT_FINGERPRINT_OPTION, $next, true );
+}
+
+/**
+ * The time a fingerprint says the requirement was first seen off, 0 when it
+ * does not say so.
+ *
+ * @param string $fingerprint Stored fingerprint.
+ * @return int
+ */
+function off_since_in( $fingerprint ) {
+	if ( 0 !== strpos( $fingerprint, REQUIREMENT_OFF_PENDING ) ) {
+		return 0;
+	}
+
+	return max( 0, (int) substr( $fingerprint, strlen( REQUIREMENT_OFF_PENDING ) ) );
+}
+
+/**
+ * Make sure this site has a turn-on time, never moving one that exists. The
+ * row is read fresh first: add_option() trusts the `notoptions` cache and, on
+ * a stale entry, goes on to INSERT ... ON DUPLICATE KEY UPDATE over the stored
+ * value (PA-vip-sso-228, PR-181-04). So the cache entries for the name are
+ * dropped, the row is read, and add_option() runs only when the read finds no
+ * valid time. Runs on a change only, never on an ordinary request.
+ *
+ * @return bool True when a valid time is stored.
+ */
+function stamp_required_since() {
+	$notoptions = wp_cache_get( 'notoptions', 'options' );
+
+	if ( is_array( $notoptions ) && isset( $notoptions[ REQUIRED_SINCE_OPTION ] ) ) {
+		unset( $notoptions[ REQUIRED_SINCE_OPTION ] );
+		wp_cache_set( 'notoptions', $notoptions, 'options' );
+	}
+
+	wp_cache_delete( REQUIRED_SINCE_OPTION, 'options' );
+
+	if ( (int) get_option( REQUIRED_SINCE_OPTION, 0 ) < 1 ) {
+		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
+	}
+
+	return (int) get_option( REQUIRED_SINCE_OPTION, 0 ) > 0;
+}
+
+/**
+ * Stamp a pending requirement change on each of the user's other sites before
+ * a new factor is dated, so a change made by a constant or environment variable
+ * that no request has reached yet is recorded before the factor's `since`, not
+ * after it (PA-vip-sso-228, PR-181-02). Called from note_enrollment() when a
+ * provider is added. Bounded to SIBLING_SYNC_MAX_SITES sites; a site whose
+ * fingerprint already matches costs one autoloaded read.
+ *
+ * @param int $user_id User ID.
+ */
+function stamp_sibling_requirements( $user_id ) {
+	$here  = (int) get_current_blog_id();
+	$sites = array_slice( array_map( 'intval', array_keys( (array) get_blogs_of_user( (int) $user_id ) ) ), 0, SIBLING_SYNC_MAX_SITES );
+
+	foreach ( $sites as $site ) {
+		if ( $site === $here || $site < 1 ) {
+			continue;
+		}
+
+		switch_to_blog( $site );
+
+		try {
+			sync_requirement();
+		} finally {
+			restore_current_blog();
+		}
+	}
 }
 
 /**
@@ -1610,6 +1723,10 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	$added   = array_diff( $new, $old );
 	$removed = array_diff( $old, $new );
 	$sites   = $added ? enrollment_trusted_sites() : array();
+
+	if ( $added ) {
+		stamp_sibling_requirements( $user_id ); // Stamp a pending change on each sibling before this factor is dated.
+	}
 
 	// Before the removal is recorded: the live list still holds what is being removed.
 	if ( $removed && ! $added ) {
