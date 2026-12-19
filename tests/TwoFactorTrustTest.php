@@ -918,13 +918,22 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
 
 		$_GET['vip_sso_2fa_confirm'] = 'wait';
-		ob_start();
-		\WPVIP\SSO\TwoFactorSetup\confirm_result_notice();
-		$html = (string) ob_get_clean();
-		$_GET = [];
+		$notice                      = static function (): string {
+			ob_start();
+			\WPVIP\SSO\TwoFactorSetup\confirm_result_notice();
 
-		$this->assertStringContainsString( 'Your code was not checked.', $html );
-		$this->assertStringContainsString( 'Wait a minute, then enter a code again.', $html );
+			return (string) ob_get_clean();
+		};
+
+		// PA-vip-sso-234: the address alone shows nothing; a confirm that earned it shows it once.
+		$GLOBALS['__wp_current_user_id'] = self::USER;
+		$this->assertSame( '', $notice(), 'the address alone shows no notice' );
+
+		update_user_meta( self::USER, \WPVIP\SSO\TwoFactorSetup\CONFIRM_FLASH_META, [ 'result' => 'wait', 'site' => (int) get_current_blog_id(), 'at' => time() ] );
+		$html = $notice();
+		$this->assertStringContainsString( 'Too many attempts. Wait a few minutes and try again.', $html );
+		$this->assertSame( '', $notice(), 'a reload shows it no more' );
+		$_GET = [];
 
 		$GLOBALS['__two_factor']['rate_limited'] = [];
 

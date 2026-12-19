@@ -484,6 +484,33 @@ class TwoFactorSecretTrustTest extends TestCase {
 		$this->assertSame( [ '_acme_secret' => 'Acme_Provider' ], array_diff_key( \WPVIP\SSO\TwoFactor\secret_metas(), \WPVIP\SSO\TwoFactor\SECRET_METAS ) );
 	}
 
+	/** PA-vip-sso-231 (V2-02): a filter that maps the plugin's own metas is dropped, no recursion, real metas still map. */
+	public function test_a_filter_cannot_map_the_plugins_own_metas(): void {
+		add_filter(
+			'vip_sso_2fa_secret_metas',
+			fn( $m ) => $m + [
+				'_vip_sso_2fa_trust'    => 'Two_Factor_Totp',
+				'_vip_sso_anything'     => 'Acme_Provider',
+				'_acme_secret'          => 'Acme_Provider',
+			]
+		);
+
+		$metas = \WPVIP\SSO\TwoFactor\secret_metas();
+
+		$this->assertArrayNotHasKey( \WPVIP\SSO\TwoFactor\TRUST_META, $metas );
+		$this->assertArrayNotHasKey( '_vip_sso_anything', $metas );
+		$this->assertSame( 'Acme_Provider', $metas['_acme_secret'] );
+		$this->assertSame( 'Two_Factor_Totp', $metas[ self::KEY ] );
+
+		// Writing the trust meta (what recursed) and a real secret both return.
+		$this->victim_set_up_on_site3( [ self::EMAIL, self::TOTP ] );
+		$this->on_weak_sibling();
+		update_user_meta( self::USER, self::KEY, 'swapped' );
+		$this->request_ends();
+
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+	}
+
 	/** Preflight warns when a counting provider has no secret meta mapped, and stops when it is mapped. */
 	public function test_preflight_warns_for_a_provider_with_no_mapped_secret_meta(): void {
 		$GLOBALS['__two_factor']['all_providers'] = [ self::EMAIL, self::TOTP, 'Two_Factor_SMS', 'Acme_Provider' ];

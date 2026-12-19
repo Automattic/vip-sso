@@ -175,7 +175,7 @@ test.describe( 'opt-in two-factor after SAML sign-in (8090)', () => {
 		].join( ' ' ) );
 
 		await submitCode( page, totp( secret ) );
-		await expect( page.locator( '#login_error' ), 'a correct code is held off by the backoff and not checked (PA-222)' ).toContainText( 'Too many attempts in a short time. Your code was not checked.' );
+		await expect( page.locator( '#login_error' ), 'a correct code is held off by the backoff and not checked (PA-222)' ).toContainText( 'Too many attempts. Wait a few minutes and try again.' );
 		expect( page.url(), 'still on the challenge' ).toContain( `action=${ CHALLENGE_ACTION }` );
 
 		// The wait is over: Two Factor reads the last-failure time, so removing it is the wait.

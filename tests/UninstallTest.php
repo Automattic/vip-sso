@@ -387,7 +387,7 @@ class UninstallTest extends TestCase {
 	 */
 	public function test_uninstall_deletes_the_two_factor_user_meta_for_every_user_and_only_that(): void {
 		$GLOBALS['__wp_user_meta'] = [
-			3 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ], '_vip_sso_2fa_setup_flash' => [ 'expires' => 1 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 1 ], '_vip_sso_2fa_trust' => [ 'provider' => 'Two_Factor_Totp', 'sites' => [ 3 ], 'since' => 1 ], 'nickname' => 'three' ],
+			3 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ], '_vip_sso_2fa_setup_flash' => [ 'expires' => 1 ], '_vip_sso_2fa_confirm_flash' => [ 'expires' => 1 ], '_vip_sso_2fa_setup_pass' => [ 'site' => 1 ], '_vip_sso_2fa_trust' => [ 'provider' => 'Two_Factor_Totp', 'sites' => [ 3 ], 'since' => 1 ], 'nickname' => 'three' ],
 			4 => [ '_vip_sso_2fa_setup_pass' => [ 'site' => 2 ], '_two_factor_totp_key' => 'KEPT' ],
 			5 => [ '_vip_sso_2fa_challenge' => [ 'site' => 1 ] ],
 		];
@@ -430,7 +430,7 @@ class UninstallTest extends TestCase {
 	public function test_the_two_factor_meta_key_names_in_uninstall_are_pinned(): void {
 		$source = (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
 
-		$this->assertStringContainsString( "const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_trust', '_vip_sso_2fa_setup_flash' );", $source );
+		$this->assertStringContainsString( "const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_trust', '_vip_sso_2fa_setup_flash', '_vip_sso_2fa_confirm_flash' );", $source );
 		$this->assertStringContainsString( "delete_metadata( 'user', 0, \$key, '', true );", $source );
 
 		foreach ( [ '/src/two-factor.php' => '_vip_sso_2fa_challenge', '/src/two-factor-setup.php' => '_vip_sso_2fa_setup_pass' ] as $file => $key ) {

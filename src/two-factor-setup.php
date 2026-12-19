@@ -31,11 +31,14 @@ use function WPVIP\SSO\Security\log_event;
 /** The setup pass (user meta): array( site, until, granted_by ). */
 const PASS_META = '_vip_sso_2fa_setup_pass';
 
-/** The one-use "setup allowed" notice flash (user meta of the grantor): array( user, at ). */
+/** The one-use pass notice flash (user meta of the administrator): array( user, by, result, site, at ). */
 const PASS_FLASH_META = '_vip_sso_2fa_setup_flash';
 
 /** How long that flash can be shown after the grant. */
 const PASS_FLASH_SECONDS = 300;
+
+/** The one-use confirm notice flash (user meta of the person who confirmed): array( result, site, at ). Lasts PASS_FLASH_SECONDS. */
+const CONFIRM_FLASH_META = '_vip_sso_2fa_confirm_flash';
 
 /** Default pass life in hours; `vip_sso_two_factor_setup_pass_hours` changes it, clamped to the bounds below. */
 const DEFAULT_PASS_HOURS = 72;
@@ -1001,29 +1004,35 @@ function render_pass_form() {
 function run_pass_operation( $user_id, $op ) {
 	$user_id = (int) $user_id;
 	$by      = (int) get_current_user_id();
+	$result  = do_pass_operation( $user_id, (string) $op, $by );
 
+	// Every result, a refusal included, is a flash: a query argument alone shows nothing.
+	if ( $by > 0 ) {
+		note_pass_flash( $by, $user_id, $result );
+	}
+
+	return $result;
+}
+
+/**
+ * The pass operation itself, without its notice flash.
+ *
+ * @param int    $user_id Target user.
+ * @param string $op      `grant` or `revoke`.
+ * @param int    $by      The signed-in user.
+ * @return string `granted`, `revoked` or `refused`.
+ */
+function do_pass_operation( $user_id, $op, $by ) {
 	if ( $by < 1 || ! TwoFactor\required() || ! viewer_can_edit( $user_id ) ) {
 		return 'refused';
 	}
 
 	if ( 'grant' === $op ) {
-		if ( ! grant_pass( $user_id, (int) get_current_blog_id(), pass_hours(), $by ) ) {
-			return 'refused';
-		}
-
-		note_pass_flash( $by, $user_id, 'granted' );
-
-		return 'granted';
+		return grant_pass( $user_id, (int) get_current_blog_id(), pass_hours(), $by ) ? 'granted' : 'refused';
 	}
 
 	if ( 'revoke' === $op ) {
-		if ( ! revoke_pass( $user_id ) ) {
-			return 'refused';
-		}
-
-		note_pass_flash( $by, $user_id, 'revoked' );
-
-		return 'revoked';
+		return revoke_pass( $user_id ) ? 'revoked' : 'refused';
 	}
 
 	return 'refused';
@@ -1032,12 +1041,13 @@ function run_pass_operation( $user_id, $op ) {
 /**
  * Keep a one-use flash for the administrator who just changed a pass: the
  * notice below shows only against this, never on a query argument alone. It
- * names the person it was made for, the administrator and the result, so it
- * shows on that user's screen, to that administrator, for that result.
+ * names the person it was made for, the administrator, the result and the site
+ * (user meta is network-wide), so it shows on that user's screen, to that
+ * administrator, for that result, on that site.
  *
  * @param int    $by      Administrator who changed the pass.
  * @param int    $user_id User the pass is for.
- * @param string $result  `granted` or `revoked`.
+ * @param string $result  `granted`, `revoked` or `refused`.
  */
 function note_pass_flash( $by, $user_id, $result ) {
 	update_user_meta(
@@ -1047,6 +1057,7 @@ function note_pass_flash( $by, $user_id, $result ) {
 			'user'   => (int) $user_id,
 			'by'     => (int) $by,
 			'result' => (string) $result,
+			'site'   => (int) get_current_blog_id(),
 			'at'     => time(),
 		)
 	);
@@ -1084,9 +1095,9 @@ function pass_result_notice() {
 		return;
 	}
 
-	// The two notices that make a claim about a pass show only against a flash
-	// made for this screen's user, by this administrator, for this result.
-	if ( in_array( $result, array( 'granted', 'revoked' ), true ) && ! consume_pass_flash( $result ) ) {
+	// Every notice shows only against a flash made for this screen's user, by
+	// this administrator, for this result, on this site.
+	if ( ! consume_pass_flash( $result ) ) {
 		return;
 	}
 
@@ -1095,12 +1106,12 @@ function pass_result_notice() {
 
 /**
  * Take the current user's one-use pass flash: true once after a real grant or
- * revoke made in the last few minutes by this administrator, for the user whose
- * screen this is, with the same result. False for any other request, which
+ * revoke or refusal made in the last few minutes by this administrator, on this
+ * site, for the user whose screen this is, with the same result. False for any other request, which
  * leaves a flash that was made for another screen or result in place until it
  * lapses.
  *
- * @param string $result `granted` or `revoked`, from the query argument.
+ * @param string $result `granted`, `revoked` or `refused`, from the query argument.
  * @return bool
  */
 function consume_pass_flash( $result ) {
@@ -1120,7 +1131,7 @@ function consume_pass_flash( $result ) {
 	// The edit screen names its user; the profile screen has none and is the current user's own.
 	$screen = isset( $_GET['user_id'] ) ? absint( wp_unslash( $_GET['user_id'] ) ) : $user_id; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only; compared with the flash.
 
-	if ( (int) ( $flash['user'] ?? 0 ) !== $screen || (int) ( $flash['by'] ?? 0 ) !== $user_id || (string) ( $flash['result'] ?? '' ) !== (string) $result ) {
+	if ( (int) ( $flash['user'] ?? 0 ) !== $screen || (int) ( $flash['by'] ?? 0 ) !== $user_id || (string) ( $flash['result'] ?? '' ) !== (string) $result || (int) ( $flash['site'] ?? 0 ) !== (int) get_current_blog_id() ) {
 		return false;
 	}
 
@@ -1378,8 +1389,50 @@ function handle_confirm_post() {
 	$token  = isset( $_POST['vip_sso_2fa_confirm_token'] ) ? sanitize_text_field( wp_unslash( $_POST['vip_sso_2fa_confirm_token'] ) ) : '';
 	$result = $user ? run_confirm( $user, $key, $token ) : 'refused';
 
+	update_user_meta(
+		$user_id,
+		CONFIRM_FLASH_META,
+		array(
+			'result' => (string) $result,
+			'site'   => (int) get_current_blog_id(),
+			'at'     => time(),
+		)
+	);
+
 	wp_safe_redirect( add_query_arg( 'vip_sso_2fa_confirm', $result, admin_url( 'profile.php' ) ) . '#vip-sso-2fa-confirm' );
 	exit;
+}
+
+/**
+ * Take the current user's one-use confirm flash: true once after a real
+ * confirm made in the last few minutes by this user, on this site, with the
+ * same result as the query argument. False for any other request, which
+ * leaves a flash made for another result in place until it lapses.
+ *
+ * @param string $result The result named by the query argument.
+ * @return bool
+ */
+function consume_confirm_flash( $result ) {
+	$user_id = (int) get_current_user_id();
+	$flash   = $user_id > 0 ? get_user_meta( $user_id, CONFIRM_FLASH_META, true ) : null;
+
+	if ( ! is_array( $flash ) ) {
+		return false;
+	}
+
+	if ( (int) ( $flash['at'] ?? 0 ) + PASS_FLASH_SECONDS < time() ) {
+		delete_user_meta( $user_id, CONFIRM_FLASH_META );
+
+		return false;
+	}
+
+	if ( (string) ( $flash['result'] ?? '' ) !== (string) $result || (int) ( $flash['site'] ?? 0 ) !== (int) get_current_blog_id() ) {
+		return false;
+	}
+
+	delete_user_meta( $user_id, CONFIRM_FLASH_META );
+
+	return true;
 }
 
 /**
@@ -1401,8 +1454,13 @@ function confirm_result_notice() {
 		return;
 	}
 
+	// Shown only against a flash this user's own confirm made, on this site, for this result.
+	if ( ! consume_confirm_flash( $result ) ) {
+		return;
+	}
+
 	if ( 'wait' === $result ) {
-		$messages['wait'][1] = TwoFactor\rate_limit_message( max( 1, TwoFactor\rate_limit_wait( wp_get_current_user() ) ) );
+		$messages['wait'][1] = TwoFactor\rate_limit_message();
 	}
 
 	printf( '<div class="notice notice-%1$s"><p>%2$s</p></div>', esc_attr( $messages[ $result ][0] ), esc_html( $messages[ $result ][1] ) );

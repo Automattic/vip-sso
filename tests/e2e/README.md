@@ -24,7 +24,7 @@ The Okta variant of these flows is a separate, opt-in suite in `tests/e2e-okta/`
 
 ## What it actually proves, not just "login works"
 
-86 spec files, eighteen WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance). A third kind of IdP joined in 0.15.0: four look-alike IdPs on one SimpleSAMLphp container (8220), one WordPress instance each (8210 to 8213), described in [`lookalike/README.md`](lookalike/README.md). A fourth is a real Shibboleth IdP (8105) for the Shibboleth instance (8104). The Keycloak-defaults instance (8106) is the one Keycloak client left at its defaults; see [Keycloak client audit](#keycloak-client-audit).
+87 spec files, eighteen WordPress instances (config is compile-time PHP constants, so each mode is its own container), and two Keycloak realms (the second only for the per-site instance). A third kind of IdP joined in 0.15.0: four look-alike IdPs on one SimpleSAMLphp container (8220), one WordPress instance each (8210 to 8213), described in [`lookalike/README.md`](lookalike/README.md). A fourth is a real Shibboleth IdP (8105) for the Shibboleth instance (8104). The Keycloak-defaults instance (8106) is the one Keycloak client left at its defaults; see [Keycloak client audit](#keycloak-client-audit).
 
 | Spec | Instance | Proves |
 |---|---|---|
@@ -391,5 +391,6 @@ without `--keep`) removes both, their volume and `shibboleth/generated/`.
 | `multi-idp-network` | network mode on 8094: B offered on the subsite only, forwarded sign-in, `idp_not_offered` on the main site |
 | `multi-idp-shibboleth` | Shibboleth as an additional IdP: encrypted assertion selected by the Response Issuer, transient NameID bound through the subject attribute |
 | `multi-idp-admin` | customer-style add through the screen by pasting realm B's descriptor; axe on the chooser and the admin page |
+| `multi-idp-ec-warning` | (0.18.3, PA-vip-sso-232) the elliptic curve certificate warning on the identity providers screen: shown once to the administrator who saved, gone on reload and from the address typed by hand; axe on the screen while it shows |
 
 Clients and users at Keycloak are made through the admin API by each spec and removed afterwards; both realm exports are untouched. Each spec skips, saying why, until the ticket it exercises is in `src/` (`HAS` in `specs/multi-idp.js`). The Shibboleth IdP carries 8107 as a second service provider (`shibboleth/metadata-providers.xml`), and the look-alike container hosts a fifth IdP, `spoof` (`lookalike/`), whose relying party is 8107.

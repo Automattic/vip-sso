@@ -159,6 +159,25 @@ class TwoFactorTurnOnTimeTest extends TestCase {
 	}
 
 
+	/** A person with no factor signs in to site 3 while it reads `enroll` and sets up TOTP in that setup session (via `enroll`). */
+	private function person_enrolls_on_site3_in_enroll_mode(): void {
+		$this->enter_site3();
+		$GLOBALS['__wp_sessions'][ self::USER ]['tok-s3'] = array(
+			'login'                  => time(),
+			'vip_saml'               => true,
+			'vip_saml_site'          => 3,
+			'vip_saml_2fa_setup'     => time() + 3600,
+			'vip_saml_2fa_setup_via' => 'enroll',
+		);
+		$GLOBALS['vip_sso_cookie_tokens'][ self::USER ]['tok-s3'] = true;
+		$GLOBALS['__wp_current_user_id'] = self::USER;
+		update_user_meta( self::USER, self::META, array( self::TOTP ) );
+		$GLOBALS['__two_factor']['providers'][ self::USER ] = array( self::TOTP );
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$GLOBALS['__wp_sessions']        = array();
+		$GLOBALS['__wp_current_user_id'] = 0;
+	}
+
 	private function counted_on_site3(): array {
 		$this->enter_site3();
 
@@ -421,11 +440,11 @@ class TwoFactorTurnOnTimeTest extends TestCase {
 
 		$GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] = 'enroll';
 		$this->request_on_site3();
-		$this->assertSame( 'enroll', $this->row( 3, self::FP ) );
-		$this->assertSame( 0, $this->since3(), 'an enroll site holds no turn-on time' );
+		$this->assertMatchesRegularExpression( '/^enroll@\d+$/', (string) $this->row( 3, self::FP ), 'the first enroll reading opens the window (V2-01)' );
+		$this->assertSame( $first, $this->since3(), 'inside the window the time stays (V2-01)' );
 
 		sleep( 1 );
-		$this->attacker_enrolls_on_sibling(); // Stands for the person enrolled in the window: a row with no site.
+		$this->person_enrolls_on_site3_in_enroll_mode(); // The person enrolled in the window, on this site, in an enroll-mode request.
 		sleep( 1 );
 
 		unset( $GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] );
@@ -434,5 +453,224 @@ class TwoFactorTurnOnTimeTest extends TestCase {
 		$this->assertSame( 'refuse', $this->row( 3, self::FP ) );
 		$this->assertGreaterThan( 0, $this->since3() );
 		$this->assertSame( array( self::TOTP ), $this->counted_on_site3(), 'the enroll-window factor still counts' );
+	}
+
+	// --- PA-vip-sso-231 (V2-01): one enroll reading ---
+
+	public function test_one_enroll_reading_keeps_the_time_and_sibling_factors_stay_refused(): void {
+		$this->env_on();
+		$this->request_on_site3();
+		$first = $this->since3();
+		$this->assertGreaterThan( 0, $first );
+		sleep( 1 );
+
+		$this->attacker_enrolls_on_sibling();
+		unset( $GLOBALS['__wp_options'][ self::FP ], $GLOBALS['__wp_options'][ self::SINCE ] ); // The shim's global store is shared by every blog; site 3 reads its own rows.
+		$this->assertSame( array(), $this->counted_on_site3() );
+		sleep( 1 );
+
+		$GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] = 'enroll'; // One request on an old container.
+		$this->request_on_site3();
+		$this->assertSame( $first, $this->since3(), 'the time is unchanged' );
+		$this->assertMatchesRegularExpression( '/^enroll@\d+$/', (string) $this->row( 3, self::FP ) );
+		$this->assertStringContainsString( 'two_factor_requirement_enroll_pending', (string) file_get_contents( $this->log_file ) );
+
+		unset( $GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] ); // The new value again.
+		$this->request_on_site3();
+
+		$this->assertSame( $first, $this->since3() );
+		$this->assertSame( 'refuse', $this->row( 3, self::FP ) );
+		$this->assertSame( array(), $this->counted_on_site3(), 'the sibling factor still does not count' );
+		$this->assertFalse( $this->attacker_signs_in_on_site3() );
+	}
+
+	public function test_a_second_enroll_reading_inside_the_window_writes_nothing(): void {
+		$this->env_on();
+		$this->request_on_site3();
+		$GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] = 'enroll';
+		$this->request_on_site3();
+		$pending = $this->row( 3, self::FP );
+		$GLOBALS['__wp_write_calls'] = array();
+
+		$this->request_on_site3();
+
+		$this->assertSame( array(), $GLOBALS['__wp_write_calls'] );
+		$this->assertSame( $pending, $this->row( 3, self::FP ) );
+		$this->assertGreaterThan( 0, $this->since3() );
+	}
+
+	public function test_a_settings_save_to_enroll_still_clears_at_once(): void {
+		$this->enter_site3();
+		update_option( \WPVIP\SSO\OPTION_NAME, array( 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ) );
+		$this->assertGreaterThan( 0, $this->since3() );
+
+		update_option( \WPVIP\SSO\OPTION_NAME, array( 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ) );
+
+		$this->assertSame( 0, $this->since3() );
+		$this->assertSame( 'enroll', $this->row( 3, self::FP ) );
+	}
+
+	// --- PR-183-01: the enroll mark, with the V2-01 grace ---
+
+	/** PoC 01 (red team 0.18.3): a two-hour env-driven enroll window keeps its factors, and the person signs in. */
+	public function test_pr_183_01_a_short_env_enroll_window_keeps_the_factor_set_up_here(): void {
+		$this->env_on();
+		$this->request_on_site3();
+		$first = $this->since3();
+		sleep( 1 );
+
+		$GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] = 'enroll';
+		$this->request_on_site3();
+		$GLOBALS['__wp_option_rows'][3][ self::FP ]['value'] = 'enroll@' . ( time() - 7200 );
+		$this->request_on_site3();
+		$this->assertSame( $first, $this->since3(), 'under 24 hours the time stays' );
+		sleep( 1 );
+
+		$this->person_enrolls_on_site3_in_enroll_mode();
+		$row = \WPVIP\SSO\TwoFactor\trust_by_provider( self::USER )[ self::TOTP ];
+		$this->assertSame( array(), $row['sites'], 'an enroll setup session still proves no code' );
+		$this->assertSame( array( 3 ), $row['raw']['enrolled'] ?? null, 'marked as enrolled on site 3 during enroll' );
+		$this->assertGreaterThan( $first, $row['since'] );
+		sleep( 1 );
+
+		unset( $GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] );
+		$this->request_on_site3();
+
+		$this->assertSame( $first, $this->since3(), 'the time is still the original' );
+		$this->assertSame( array( self::TOTP ), $this->counted_on_site3() );
+		$this->assertTrue( $this->attacker_signs_in_on_site3(), 'the person who enrolled in the window signs in' );
+	}
+
+	public function test_pr_183_01_an_enroll_setup_session_after_the_switch_back_marks_nothing(): void {
+		$this->env_on();
+		$this->request_on_site3();
+		sleep( 1 );
+
+		// The setup session was granted while site 3 read `enroll`, but the enrollment lands after the switch back.
+		$this->person_enrolls_on_site3_in_enroll_mode();
+		$row = \WPVIP\SSO\TwoFactor\trust_by_provider( self::USER )[ self::TOTP ];
+		$this->assertArrayNotHasKey( 'enrolled', $row['raw'] );
+		$this->assertSame( array(), $this->counted_on_site3() );
+	}
+
+	public function test_pr_183_01_a_sibling_enrollment_inside_a_short_enroll_window_gets_no_mark(): void {
+		$this->env_on();
+		$this->request_on_site3();
+		$first = $this->since3();
+		sleep( 1 );
+
+		$GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] = 'enroll';
+		$this->request_on_site3();
+		sleep( 1 );
+		$this->attacker_enrolls_on_sibling(); // On site 2, while site 3 is in its window.
+		unset( $GLOBALS['__wp_options'][ self::FP ], $GLOBALS['__wp_options'][ self::SINCE ] );
+		$row = \WPVIP\SSO\TwoFactor\trust_by_provider( self::USER )[ self::TOTP ];
+		$this->assertArrayNotHasKey( 'enrolled', $row['raw'], 'site 2 enrollment in an SSO session there marks nothing' );
+
+		unset( $GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] );
+		$this->request_on_site3();
+
+		$this->assertSame( $first, $this->since3() );
+		$this->assertSame( array(), $this->counted_on_site3() );
+		$this->assertFalse( $this->attacker_signs_in_on_site3() );
+	}
+
+	public function test_pr_183_01_a_settings_driven_enroll_window_keeps_its_factor_too(): void {
+		$this->enter_site3();
+		update_option( \WPVIP\SSO\OPTION_NAME, array( 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ) );
+		update_option( \WPVIP\SSO\OPTION_NAME, array( 'require_2fa' => '1', 'two_factor_unenrolled' => 'enroll' ) );
+		sleep( 1 );
+		$this->person_enrolls_on_site3_in_enroll_mode();
+		sleep( 1 );
+		$this->enter_site3();
+		update_option( \WPVIP\SSO\OPTION_NAME, array( 'require_2fa' => '1', 'two_factor_unenrolled' => 'refuse' ) );
+
+		$this->assertSame( array( self::TOTP ), $this->counted_on_site3() );
+	}
+
+	// --- verify 0.18.3 r2 V2-01: the secret-replace path writes and clears the mark ---
+
+	/** A session set on site $site writes $meta = $value for USER, then the request ends. */
+	private function write_in_sessions( int $site, array $sessions, string $meta, $value ): void {
+		$GLOBALS['__wp_current_blog'] = $site;
+		foreach ( $sessions as $tok => $session ) {
+			$GLOBALS['__wp_sessions'][ self::USER ][ $tok ]         = $session;
+			$GLOBALS['vip_sso_cookie_tokens'][ self::USER ][ $tok ] = true;
+		}
+		$GLOBALS['__wp_current_user_id'] = self::USER;
+		update_user_meta( self::USER, $meta, $value );
+		if ( self::META === $meta ) {
+			$GLOBALS['__two_factor']['providers'][ self::USER ] = (array) $value;
+		}
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+		$GLOBALS['__wp_sessions']        = array();
+		$GLOBALS['__wp_current_user_id'] = 0;
+	}
+
+	private function enroll_setup_session( int $site ): array {
+		return array(
+			'login'                  => time(),
+			'vip_saml'               => true,
+			'vip_saml_site'          => $site,
+			'vip_saml_2fa_setup'     => time() + 3600,
+			'vip_saml_2fa_setup_via' => 'enroll',
+		);
+	}
+
+	private function sso_session( int $site ): array {
+		return array( 'login' => time(), 'vip_saml' => true, 'vip_saml_site' => $site );
+	}
+
+	private function totp_raw(): array {
+		return \WPVIP\SSO\TwoFactor\trust_by_provider( self::USER )[ self::TOTP ]['raw'] ?? array();
+	}
+
+	private function open_short_enroll_window(): int {
+		$this->env_on();
+		$this->request_on_site3();
+		$first = $this->since3();
+		sleep( 1 );
+		$GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] = 'enroll';
+		$this->request_on_site3();
+		sleep( 1 );
+
+		return $first;
+	}
+
+	public function test_v2_01_a_secret_replace_in_an_enroll_setup_session_here_marks_the_factor(): void {
+		$first = $this->open_short_enroll_window();
+
+		// Enabled from sibling site 2: no mark, so only the replace below can write one.
+		$this->write_in_sessions( 2, array( 's2' => $this->sso_session( 2 ) ), self::META, array( self::TOTP ) );
+		$this->assertArrayNotHasKey( 'enrolled', $this->totp_raw() );
+		sleep( 1 );
+
+		$this->write_in_sessions( 3, array( 's3' => $this->enroll_setup_session( 3 ) ), '_two_factor_totp_key', 'NEWKEY' );
+		$this->assertSame( array( 3 ), $this->totp_raw()['enrolled'] ?? null, 'the replace in an enroll setup session on site 3 marks site 3' );
+		sleep( 1 );
+
+		unset( $GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] );
+		$this->request_on_site3();
+
+		$this->assertSame( $first, $this->since3() );
+		$this->assertSame( array( self::TOTP ), $this->counted_on_site3() );
+	}
+
+	public function test_v2_01_a_secret_replace_from_a_sibling_site_clears_the_mark(): void {
+		$this->open_short_enroll_window();
+		$this->write_in_sessions( 3, array( 's3' => $this->enroll_setup_session( 3 ) ), self::META, array( self::TOTP ) );
+		$this->assertSame( array( 3 ), $this->totp_raw()['enrolled'] ?? null );
+		sleep( 1 );
+
+		unset( $GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] );
+		$this->request_on_site3();
+		$this->assertSame( array( self::TOTP ), $this->counted_on_site3() );
+		sleep( 1 );
+
+		$this->write_in_sessions( 2, array( 's2' => $this->sso_session( 2 ) ), '_two_factor_totp_key', 'ATTACKERKEY' );
+
+		$this->assertArrayNotHasKey( 'enrolled', $this->totp_raw(), 'a replace from site 2 rewrites the row without the mark' );
+		$this->assertSame( array(), $this->counted_on_site3() );
+		$this->assertFalse( $this->attacker_signs_in_on_site3() );
 	}
 }
