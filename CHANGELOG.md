@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.18.3 - 2026-12-19
+
+A patch release that closes four 0.18.2 known issues: the single `enroll` reading, the setup pass notice site binding, the wait band timing and the metadata filter running twice. On a network in per-site mode, one `enroll` reading no longer moves the two-factor turn-on time, and a factor set up on a site in its `enroll` setup session keeps counting there after the site goes back to `refuse`, however short the window. The setup pass, identity provider and authenticator confirm notices now show only after the action that earned them, on the site where it happened, instead of from query arguments. The wait text no longer shows when Two Factor's backoff ends. The identity provider registry applies the primary's metadata filter once per request. Outside two-factor after SSO, additional identity providers and these admin notices, nothing changes. No schema change and no new table.
+
+Release size: 4 tickets (PA-vip-sso-231 to 234), one red-team promises pass, one fix batch and two verifies. Product code: 6 files (5 under `src/` and `uninstall.php`), 357 lines added and 93 removed against 0.18.2, about 170 of them code rather than comments or blank lines. Tests: 12 files, 629 lines added and 28 removed.
 
 ### Security
 
@@ -21,6 +25,16 @@
 ### Docs
 
 - The two-factor guide says a settings save served by an old container during a deploy clears the time at once (a save is an explicit administrator act). (PA-vip-sso-231, PR-182-08)
+- The two-factor guide and `docs/SECURITY-REVIEW.md` describe the enroll mark, and the limit below on a single stale `enroll` reading. (verify 0.18.3 r2 V2-02 and V2-03)
+
+### Known issues
+
+- **One stale `enroll` reading can mark one factor.** The enroll mark depends on the mode each request reads. A site that has been in `refuse` for a long time can still mark one factor from a single stale `enroll` reading, when both a person's sign-in and the request in which they set up a factor within that setup hour read `enroll` (for example, an old container during a deploy that changes the mode). That factor then counts on that site. The turn-on time is kept, and sibling sites get no mark. Change the mode with one deploy. (verify 0.18.3 r2 V2-02)
+- **The entity ID collision check inside the metadata filter sees only the callbacks up to the plugin's own.** When the registry is first loaded inside the primary's `wpsimplesaml_idp_metadata_xml` filter, an entry that reuses an entity ID only a callback at priority 12 or later supplies can load for that request (status display and login-screen buttons). Every `/sso/` route loads the registry outside the filter first, so it is skipped at sign-in; the save path and `wp vip-sso preflight` read the full chain. (red-team 0.18.3, PR-183-02)
+- **Each factor add or secret swap switches to up to 99 other sites** to stamp a pending requirement change. (PR-182-09)
+- **Carried from 0.18.2:** a provider that counts and has no secret meta mapped keeps its trust when its secret changes (`wp vip-sso preflight` warns); a session revalidated with Email can still change another provider's secret on a sibling site (the new secret is trusted nowhere there and is audited); a strict site past the 100-site stamp cap is not stamped before a factor is dated. A settings save served by an old container during a rolling deploy still clears the turn-on time at once, by design (see Docs above).
+- **One adversarial pass, no full gate.** This patch had one red-team promises pass on `efe3aae` and one fix batch for its findings (PR-183-01 to -03), with no critical or high findings. The last full red-team audit is still `e06a1ec` (0.18.0).
+- **Unchanged from 0.18.1, 0.18.0 and 0.17.0:** the known issues below, except those fixed in 0.18.2 and here. An identity provider that signs with ECDSA still fails every sign-in (the elliptic curve certificate warning stays).
 
 ## 0.18.2 - 2026-12-19
 
