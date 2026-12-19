@@ -134,6 +134,11 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		// LoginChooserTest's byte-identical login form under CI seed 1797600257.
 		unset( $GLOBALS['__saml_redirect_url'] );
 
+		// The HTTP request log. A test that sends requests to example.org and
+		// never cleared the log failed SoapLogoutAdvertisedTest's "no outbound
+		// request" check under CI seed 1797647953.
+		$GLOBALS['__wp_http_requests'] = [];
+
 		// The role definitions. PreflightTest's throwing-role-lookup case sets
 		// one to an object and several classes add roles without putting the
 		// table back; a class that snapshots the table in setUpBeforeClass()
