@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **Additional identity providers must use a certificate with a strong key.** A signing certificate with an RSA key under 2048 bits, an elliptic curve key under 256 bits or a DSA key is refused. The identity providers screen refuses the save and names the minimum, and an entry set in code or already stored is not loaded (reason `cert_key`). The `idp_credentials` preflight check fails with the entry's key and the reason. The primary identity provider is not affected.
+- **The entity ID check sees primary metadata supplied through `wpsimplesaml_idp_metadata_xml`.** An additional identity provider can no longer reuse an entity ID that a filter callback supplies as the primary's, at save, at load and in preflight.
+
+### Added
+
+- **Certificate fingerprints.** The identity providers screen and `wp vip-sso idp list` (a new `certificates` column) show each additional identity provider's certificate SHA-256 fingerprint and expiry date, to compare with the identity provider's console.
+
 ## 0.18.0 - 2026-12-17
 
 VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. Two-factor authentication after SSO shipped in 0.17.0, below. Read [Use more than one identity provider](docs/guides/multiple-idps.md).

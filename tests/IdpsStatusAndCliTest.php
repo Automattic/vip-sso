@@ -187,7 +187,7 @@ class IdpsStatusAndCliTest extends TestCase {
 
 		$this->assertSame( 'items', $out[0][0] );
 		$this->assertSame( 'table', $out[0][1] );
-		$this->assertSame( array( 'key', 'label', 'entity_id', 'status', 'offered', 'email_domains', 'sites', 'role_map' ), $out[0][3] );
+		$this->assertSame( array( 'key', 'label', 'entity_id', 'status', 'offered', 'email_domains', 'sites', 'role_map', 'certificates' ), $out[0][3] );
 
 		$rows = array_column( $out[0][2], null, 'key' );
 
@@ -225,5 +225,48 @@ class IdpsStatusAndCliTest extends TestCase {
 
 		$this->assertStringContainsString( "add_command( 'vip-sso idp', __NAMESPACE__ . '\\\\CLI_Idp' )", $loader );
 		$this->assertFalse( method_exists( \WPVIP\SSO\CLI::class, 'list_' ), 'no idp list method in the binding commands\' class' );
+	}
+
+	// --- certificates in the list (PA-vip-sso-224) ----------------------------------
+
+	public function test_the_json_list_gives_each_certificate_a_fingerprint_and_an_expiry(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert( 1 ), VIP_SSO_Test_Idps::cert( 2 ) ) ) ) ) );
+
+		$rows  = array_column( $this->listed( array( 'format' => 'json' ) )[0][2], null, 'key' );
+		$certs = $rows['brand-b']['certificates'];
+
+		$this->assertCount( 2, $certs );
+
+		foreach ( $certs as $cert ) {
+			$this->assertMatchesRegularExpression( '/\A([0-9A-F]{2}:){31}[0-9A-F]{2}\z/', $cert['fingerprint_sha256'] );
+			$this->assertMatchesRegularExpression( '/\A\d{4}-\d{2}-\d{2}\z/', $cert['expires_on'] );
+		}
+
+		$this->assertNotSame( $certs[0]['fingerprint_sha256'], $certs[1]['fingerprint_sha256'] );
+		$this->assertSame( array(), $rows['primary']['certificates'] );
+	}
+
+	public function test_the_table_list_flattens_the_certificates_to_one_cell(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+
+		$rows = array_column( $this->listed()[0][2], null, 'key' );
+
+		$this->assertMatchesRegularExpression( '/\A([0-9A-F]{2}:){31}[0-9A-F]{2} \(expires \d{4}-\d{2}-\d{2}\)\z/', $rows['brand-b']['certificates'] );
+		$this->assertStringNotContainsString( 'CERTIFICATE', $rows['brand-b']['certificates'] );
+	}
+
+	public function test_an_entry_refused_for_a_weak_key_or_an_unreadable_certificate_is_listed_as_not_loaded(): void {
+		$this->store(
+			array(
+				VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'rsa1024' ) ) ) ),
+				VIP_SSO_Test_Idps::entry( 'brand-c', array( 'certs' => array( 'not a certificate' ) ) ),
+			)
+		);
+
+		$rows = array_column( $this->listed()[0][2], null, 'key' );
+
+		$this->assertSame( 'not loaded: cert_key', $rows['brand-b']['status'] );
+		$this->assertSame( 'not loaded: certs', $rows['brand-c']['status'] );
+		$this->assertSame( 'unreadable', $rows['brand-c']['certificates'] );
 	}
 }

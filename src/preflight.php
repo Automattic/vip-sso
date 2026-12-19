@@ -3879,6 +3879,7 @@ const IDP_REJECTION_REASONS = array(
 	'sso_url'             => 'its sign-in URL is not https',
 	'slo_url'             => 'its logout URL is not https',
 	'certs'               => 'its signing certificates are missing, more than two, or do not parse',
+	'cert_key'            => 'a signing certificate has a key below the minimum (RSA 2048 bits, elliptic curve 256 bits; DSA is not accepted)',
 	'domains'             => 'its email domains are missing or not plain lowercase domain names',
 	'sites'               => 'its site list is not a list of site IDs',
 	'field'               => 'a text field is too long or has control characters',
@@ -3988,14 +3989,20 @@ function check_idps() {
  */
 function check_idp_credentials( $now, $warn_days ) {
 	$loaded = loaded_additional_idps();
-
-	if ( array() === $loaded ) {
-		return check( 'idp_credentials', 'skip', 'No additional identity providers are loaded.' );
-	}
-
 	$fails  = array();
 	$warns  = array();
 	$detail = array();
+
+	// An entry the registry refused for its certificate is not loaded: say which and why.
+	foreach ( idps_rejected() as $name => $reason ) {
+		if ( in_array( $reason, array( 'certs', 'cert_key' ), true ) ) {
+			$fails[] = sprintf( 'Identity provider %s was not loaded: %s.', $name, IDP_REJECTION_REASONS[ $reason ] );
+		}
+	}
+
+	if ( array() === $loaded && array() === $fails ) {
+		return check( 'idp_credentials', 'skip', 'No additional identity providers are loaded.' );
+	}
 
 	foreach ( $loaded as $key => $entry ) {
 		$infos = array();

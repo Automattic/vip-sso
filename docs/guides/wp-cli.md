@@ -382,6 +382,7 @@ One row for each identity provider. The primary identity provider is first, then
 | `email_domains` | The email domains it serves. |
 | `sites` | `all`, or the site IDs that offer it (network mode). |
 | `role_map` | `default role only`, or the number of groups in its role map. |
+| `certificates` | Each signing certificate's SHA-256 fingerprint (uppercase hex pairs separated by colons) and expiry date (since 0.18.1). In `json` and `yaml` a list of `fingerprint_sha256` and `expires_on`, in `table` and `csv` one cell, `FINGERPRINT (expires DATE)`, joined by `; `. `unreadable` for a certificate that does not parse. Empty for the primary. |
 
 ### Examples
 
