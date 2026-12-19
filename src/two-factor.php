@@ -80,6 +80,21 @@ const MAX_ATTEMPTS = 5;
 const ENABLED_PROVIDERS_META = '_two_factor_enabled_providers';
 
 /**
+ * The user meta that holds each provider's secret, mapped to the provider key
+ * (Two Factor 0.14.2: providers/class-two-factor-totp.php:18 SECRET_META_KEY,
+ * class-two-factor-backup-codes.php:22 BACKUP_CODES_META_KEY,
+ * class-two-factor-fido-u2f.php:29 REGISTERED_KEY_USER_META_KEY). A change of
+ * one of these is a new enrollment of that provider (note_secret_write()):
+ * Two Factor's REST setup routes replace a secret without touching the
+ * enabled list (PA-vip-sso-227).
+ */
+const SECRET_METAS = array(
+	'_two_factor_totp_key'                => 'Two_Factor_Totp',
+	'_two_factor_backup_codes'            => 'Two_Factor_Backup_Codes',
+	'_two_factor_fido_u2f_registered_key' => 'Two_Factor_FIDO_U2F',
+);
+
+/**
  * Per-site factor trust (per-site mode only): network-wide user meta, one row
  * per provider: array( provider, sites, since ). `sites` are the site IDs that
  * trust the provider, `since` is when it was last enabled. A provider with no
@@ -124,6 +139,9 @@ function bootstrap() {
 	add_action( 'login_form_' . CHALLENGE_ACTION, __NAMESPACE__ . '\\handle_challenge' );
 	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
 	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
+	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_secret_write', 10, 5 );
+	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_secret_write', 10, 5 );
+	add_filter( 'delete_user_metadata', __NAMESPACE__ . '\\note_secret_delete', 10, 5 );
 	// First thing on every request kind (front end, admin, cron, CLI, REST), before any sign-in can read the time.
 	add_action( 'init', __NAMESPACE__ . '\\sync_requirement', 0 );
 	add_action( 'add_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_added', 10, 2 );
@@ -1611,6 +1629,169 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	}
 
 	return $check;
+}
+
+/**
+ * Filter callback for `update_user_metadata` and `add_user_metadata`: a
+ * provider's secret that is replaced while the provider is enabled is a new
+ * enrollment of it. Two Factor's REST setup routes (TOTP key, backup codes) and
+ * its key registration write the secret without touching the enabled list, so
+ * the trust row would keep vouching for a secret set on a weaker site
+ * (PA-vip-sso-227). A change is judged like an add: trust_reset() with the
+ * sites this request's session proves (enrollment_trusted_sites()).
+ *
+ * Not a change, so nothing happens: an identical value; a backup-code list
+ * that only lost a code (a code was used); a security key whose handle and
+ * public key are already registered (counter and name updates); a provider
+ * that is not enabled yet (first enrollment: the enable that follows resets
+ * and is audited as an enrollment). Always returns `$check` unchanged. On a
+ * single site and in network mode the change is audited and nothing else.
+ *
+ * @param mixed  $check     Filter value; returned as is.
+ * @param int    $object_id User ID.
+ * @param string $meta_key  Meta key.
+ * @param mixed  $value     The new value.
+ * @return mixed
+ */
+function note_secret_write( $check, $object_id = 0, $meta_key = '', $value = null ) {
+	$provider = SECRET_METAS[ $meta_key ] ?? '';
+	$user_id  = (int) $object_id;
+
+	if ( '' === $provider || $user_id < 1 || ! secret_provider_enabled( $user_id, $provider ) || ! secret_write_is_new( $provider, $user_id, $meta_key, $value ) ) {
+		return $check;
+	}
+
+	log_secret_change( $user_id, $provider, 'replaced' );
+
+	if ( ! tracks_enrollment() ) {
+		return $check;
+	}
+
+	$sites = enrollment_trusted_sites();
+
+	trust_reset( $user_id, $provider, $sites );
+
+	if ( ! $sites && tracking_trust() ) {
+		note_untrusted_enrollment( $user_id, array( $provider ) );
+	}
+
+	return $check;
+}
+
+/**
+ * Filter callback for `delete_user_metadata`: deleting a provider's secret
+ * while it is enabled removes the provider for trust purposes (its row is
+ * forgotten; a secret written afterward is a new enrollment). A security key
+ * deleted while others stay registered changes nothing. Never blocks the
+ * delete. Two Factor's key removal goes through delete_metadata_by_mid(),
+ * which fires no filter; removing a factor cannot add trust.
+ *
+ * @param mixed  $check      Filter value; returned as is.
+ * @param int    $object_id  User ID.
+ * @param string $meta_key   Meta key.
+ * @param mixed  $meta_value Value to delete, or empty for every row.
+ * @return mixed
+ */
+function note_secret_delete( $check, $object_id = 0, $meta_key = '', $meta_value = '' ) {
+	$provider = SECRET_METAS[ $meta_key ] ?? '';
+	$user_id  = (int) $object_id;
+
+	if ( '' === $provider || $user_id < 1 || ! secret_provider_enabled( $user_id, $provider ) ) {
+		return $check;
+	}
+
+	if ( 'Two_Factor_FIDO_U2F' === $provider && '' !== $meta_value && null !== $meta_value && false !== $meta_value ) {
+		$left = array_filter(
+			(array) get_user_meta( $user_id, $meta_key, false ),
+			static function ( $row ) use ( $meta_value ) {
+				return maybe_serialize( $row ) !== maybe_serialize( wp_unslash( $meta_value ) );
+			}
+		);
+
+		if ( $left ) {
+			return $check;
+		}
+	}
+
+	log_secret_change( $user_id, $provider, 'removed' );
+
+	if ( tracks_enrollment() ) {
+		trust_forget( $user_id, $provider );
+	}
+
+	return $check;
+}
+
+/**
+ * Whether the provider is in the user's enabled list right now.
+ *
+ * @param int    $user_id  User ID.
+ * @param string $provider Provider key.
+ * @return bool
+ */
+function secret_provider_enabled( $user_id, $provider ) {
+	return in_array( $provider, providers_in( get_user_meta( (int) $user_id, ENABLED_PROVIDERS_META, true ) ), true );
+}
+
+/**
+ * Whether a write of a provider's secret meta brings a secret the user did not
+ * have: a TOTP key that differs, backup codes holding a hash not stored yet
+ * (regeneration; a list that only shrank is a used code), a security key
+ * whose handle and public key are not registered yet.
+ *
+ * @param string $provider Provider key.
+ * @param int    $user_id  User ID.
+ * @param string $meta_key Meta key.
+ * @param mixed  $value    The value being written.
+ * @return bool
+ */
+function secret_write_is_new( $provider, $user_id, $meta_key, $value ) {
+	$rows = (array) get_user_meta( (int) $user_id, $meta_key, false );
+
+	if ( 'Two_Factor_Backup_Codes' === $provider ) {
+		$old = array_map( 'strval', array_filter( (array) ( $rows[0] ?? array() ), 'is_scalar' ) );
+		$new = array_map( 'strval', array_filter( (array) $value, 'is_scalar' ) );
+
+		return (bool) array_diff( $new, $old );
+	}
+
+	if ( 'Two_Factor_FIDO_U2F' === $provider ) {
+		$value = (array) $value;
+
+		foreach ( $rows as $row ) {
+			$row = (array) $row;
+
+			if ( ( $row['keyHandle'] ?? null ) === ( $value['keyHandle'] ?? false ) && ( $row['publicKey'] ?? null ) === ( $value['publicKey'] ?? false ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	$old = (string) ( $rows[0] ?? '' );
+	$new = (string) $value;
+
+	return '' !== $new && $old !== $new;
+}
+
+/**
+ * One audit line for a provider's secret that changed. Never the secret.
+ *
+ * @param int    $user_id  User ID.
+ * @param string $provider Provider key.
+ * @param string $change   `replaced` or `removed`.
+ */
+function log_secret_change( $user_id, $provider, $change ) {
+	log_event(
+		'two_factor_secret_changed',
+		array(
+			'user_id'  => (int) $user_id,
+			'site_id'  => (int) get_current_blog_id(),
+			'provider' => (string) $provider,
+			'change'   => (string) $change,
+		)
+	);
 }
 
 /**
