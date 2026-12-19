@@ -90,7 +90,7 @@ Load the certificate from a secret store, not from the repository. When the list
 | `entity_id` | Required. Up to 1,024 characters, no spaces. Must differ from every other IdP's, including the primary's. |
 | `sso_url` | Required. An `https` URL with no credentials. A plain `http` URL is accepted only in a local environment. |
 | `slo_url` | Optional. Stored and not used: single logout works with the primary only. |
-| `certs` | Required. One signing certificate, or two while the IdP rotates (the second is the next certificate), as PEM. |
+| `certs` | Required. One signing certificate, or two while the IdP rotates (the second is the next certificate), as PEM. The key must be RSA of 2048 bits or more, or an elliptic curve key of 256 bits or more. DSA keys and every other key type are refused. Read [Certificate fingerprints and the key size floor](#certificate-fingerprints-and-the-key-size-floor). |
 | `email_domains` | Required. Up to 50 lowercase host names, with no wildcard. Read [Email domains](#email-domains). |
 | `sites` | Network mode only. Up to 1,000 site IDs. Empty means every site. |
 | `nameid_format`, `requested_authn_context`, `subject_attribute`, `role_attribute` | Optional strings, up to 255 characters. They work like the settings of the same name for the primary IdP. |
@@ -98,6 +98,14 @@ Load the certificate from a secret store, not from the repository. When the list
 | `enabled` | Optional. `false` keeps the entry and does not load it. |
 
 An entry that is not valid is not loaded. In code, the reason is written to the audit log as `config_value_ignored`, and `wp vip-sso preflight` fails the `idps` check for it.
+
+### Certificate fingerprints and the key size floor
+
+The **SSO identity providers** screen lists each additional IdP's signing certificates under **Signing certificates**, with the SHA-256 fingerprint (uppercase hex pairs separated by colons, for example `3A:9F:...`) and the expiry date. `wp vip-sso idp list` shows the same in its `certificates` column. Compare the fingerprint with the one in the IdP's console to confirm you pasted the right certificate. Only the fingerprint and the date are shown, never the certificate.
+
+An additional IdP's certificate must have an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits. A DSA key, or any other key type, is refused. The screen refuses the save and names the minimum. In code (`VIP_SAML_IDPS`, `VIP_SSO_CONFIG` or `WPVIP_SSO_IDPS`) the entry is not loaded, the audit log records `config_value_ignored` with the reason `cert_key`, and the `idp_credentials` check of `wp vip-sso preflight` fails with the IdP's key and the reason. An entry already stored with a key below the floor is not loaded either, and the screen names it. A certificate that cannot be read is refused with the reason `certs`.
+
+The primary IdP's certificate is not subject to this floor.
 
 ### Limits
 
@@ -223,7 +231,7 @@ wp vip-sso preflight
 | Check | What it reports |
 |---|---|
 | `idps` | A failure for each entry that did not load, with the reason, and a warning when an escape hatch that applies to every IdP is on. |
-| `idp_credentials` | A failure for a certificate that cannot be read or has expired, and a warning inside the warning window, for each IdP. |
+| `idp_credentials` | A failure for a certificate that cannot be read or has expired, and a warning inside the warning window, for each IdP. A failure naming each entry that was not loaded because a certificate cannot be read or its key is below the minimum. |
 | `idp_roles` | A failure for a role that does not exist, and warnings for administrator-level and Super Admin mappings, a role map the site switch turns off, and a group attribute with no map. |
 
 The `vip-sso/status` ability lists the IdPs in `idps` and counts the rejected entries in `idps_rejected`.
@@ -247,6 +255,7 @@ The IdP is not offered on this site. Run `wp vip-sso idp list` and read the `sta
 | `domain_overlap` | Two IdPs list the same email domain, or an entry lists a domain the primary lists. Both are skipped. |
 | `binding_off` | `VIP_SAML_IDENTITY_BINDING` is `off`. Set it to `strict` or `first-login`. |
 | `cap` | There are more than 9 additional IdPs. |
+| `cert_key` | A signing certificate has a key below the minimum: RSA under 2048 bits, an elliptic curve under 256 bits, or a DSA key. Ask the IdP for a certificate with a stronger key. |
 | `shape`, `key`, `label`, `entity_id`, `sso_url`, `slo_url`, `certs`, `domains`, `sites`, `field`, `map` | The named field is not valid. Fix it using [Fields of an entry](#fields-of-an-entry). |
 
 The screen refuses a save that would make the loader skip both of two conflicting entries. A list set in code has no such check, so read the audit log for `config_value_ignored`.

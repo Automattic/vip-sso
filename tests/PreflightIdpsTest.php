@@ -369,4 +369,29 @@ class PreflightIdpsTest extends TestCase {
 		$this->assertSame( 1, count( $nine['primed'] ), 'the options are still primed once' );
 		$this->assertContains( 'vip_sso_idps', $nine['primed'][0][1], 'the list rides the same priming read' );
 	}
+
+	public function test_an_entry_refused_for_a_weak_key_fails_idp_credentials_with_its_key_and_reason(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'rsa1024' ) ) ) ) ) );
+
+		$check = $this->check( run(), 'idp_credentials' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertStringContainsString( 'Identity provider brand-b was not loaded', $check['message'] );
+		$this->assertStringContainsString( 'RSA 2048 bits', $check['message'] );
+	}
+
+	public function test_a_weak_entry_does_not_hide_a_loaded_one_in_idp_credentials(): void {
+		$this->store(
+			array(
+				VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'dsa' ) ) ) ),
+				VIP_SSO_Test_Idps::entry( 'brand-c' ),
+			)
+		);
+
+		$check = $this->check( run(), 'idp_credentials' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertArrayHasKey( 'brand-c', $check['detail']['idps'] );
+		$this->assertArrayNotHasKey( 'brand-b', $check['detail']['idps'] );
+	}
 }

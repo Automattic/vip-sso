@@ -444,6 +444,7 @@ function build_entry( array $values, $original ) {
 			'sso_url'   => 'sso_url',
 			'slo_url'   => 'slo_url',
 			'certs'     => 'cert',
+			'cert_key'  => 'cert',
 			'domains'   => 'domains',
 			'sites'     => 'sites',
 			'field'     => 'subject_attribute',
@@ -629,6 +630,12 @@ function reason_message( $reason ) {
 		'sso_url'             => __( 'Enter the sign-in URL as an https address with no user name or password.', 'vip-sso' ),
 		'slo_url'             => __( 'The sign-out URL must be an https address, or empty.', 'vip-sso' ),
 		'certs'               => __( 'Enter one or two valid signing certificates. Paste the public certificate (PEM, or its base64 text) only.', 'vip-sso' ),
+		'cert_key'            => sprintf(
+			/* translators: 1: minimum RSA key size in bits, 2: minimum elliptic curve key size in bits. */
+			__( 'A signing certificate has a key that is too weak. The minimum is RSA %1$d bits or an elliptic curve key of %2$d bits. DSA keys are not accepted.', 'vip-sso' ),
+			Idps\MIN_RSA_BITS,
+			Idps\MIN_EC_BITS
+		),
 		'domains'             => __( 'Enter at least one email domain, such as example.com: lowercase host names, no wildcard.', 'vip-sso' ),
 		'sites'               => __( 'Site IDs must be whole numbers above zero, separated by commas.', 'vip-sso' ),
 		'field'               => __( 'A text field is longer than 255 characters or holds control characters.', 'vip-sso' ),
@@ -692,6 +699,7 @@ function render() {
 	}
 
 	render_list( $stored, $code );
+	render_certificates( $stored );
 
 	$entries = array_column( $stored, null, 'key' );
 
@@ -788,9 +796,54 @@ function render_list( array $stored, $code ) {
 
 	echo '</tbody></table>';
 
+	// An entry whose certificate was refused is not in the list above: name it and say why.
+	$listed = array_column( $stored, 'key' );
+
+	foreach ( $rejected as $name => $reason ) {
+		if ( in_array( $reason, array( 'certs', 'cert_key' ), true ) && 0 !== strpos( (string) $name, '#' ) && ! in_array( (string) $name, $listed, true ) ) {
+			printf( '<p>%s</p>', esc_html( sprintf( /* translators: 1: key of the identity provider, 2: why. */ __( 'Identity provider %1$s was not loaded. %2$s', 'vip-sso' ), $name, reason_message( $reason ) ) ) );
+		}
+	}
+
 	foreach ( array_filter( array_keys( $rejected ), static fn( $name ) => 0 === strpos( (string) $name, '#' ) ) as $name ) {
 		printf( '<p>%s</p>', esc_html( sprintf( /* translators: 1: entry position in the list, 2: why. */ __( 'Entry %1$s in the code list was skipped. %2$s', 'vip-sso' ), $name, reason_message( $rejected[ $name ] ) ) ) );
 	}
+}
+
+/**
+ * Each stored entry's signing certificates: SHA-256 fingerprint and expiry, to
+ * compare with the identity provider's console. Public facts only.
+ *
+ * @param array $stored Stored entries.
+ */
+function render_certificates( array $stored ) {
+	if ( array() === $stored ) {
+		return;
+	}
+
+	echo '<h2>' . esc_html__( 'Signing certificates', 'vip-sso' ) . '</h2>';
+	echo '<table class="wp-list-table widefat fixed striped"><caption class="screen-reader-text">' . esc_html__( 'Signing certificates of the additional identity providers', 'vip-sso' ) . '</caption><thead><tr>';
+
+	foreach ( array( __( 'Identity provider', 'vip-sso' ), __( 'SHA-256 fingerprint', 'vip-sso' ), __( 'Expires', 'vip-sso' ) ) as $heading ) {
+		echo '<th scope="col">' . esc_html( $heading ) . '</th>';
+	}
+
+	echo '</tr></thead><tbody>';
+
+	foreach ( $stored as $entry ) {
+		foreach ( $entry['certs'] as $cert ) {
+			$details = Idps\cert_details( $cert );
+
+			printf(
+				'<tr><td>%1$s</td><td><code>%2$s</code></td><td>%3$s</td></tr>',
+				esc_html( $entry['label'] ),
+				esc_html( null === $details ? __( 'unreadable', 'vip-sso' ) : $details['fingerprint'] ),
+				esc_html( null === $details ? '' : $details['expires_on'] )
+			);
+		}
+	}
+
+	echo '</tbody></table>';
 }
 
 /**

@@ -7,7 +7,7 @@
  * in src/class-cli.php stay a separate block. Read-only; prints keys, labels,
  * entity IDs (user:pass@ redacted), email domains, offered sites and why an
  * entry did not load. Never a certificate, a URL with credentials, or a
- * mapping's contents.
+ * mapping's contents. Each certificate shows its SHA-256 fingerprint and expiry date.
  */
 
 namespace WPVIP\SSO;
@@ -49,12 +49,24 @@ class CLI_Idp {
 
 		$rows = self::rows( (string) ( Preflight\build_config()['config']['idp']['entityId'] ?? '' ) );
 
+		if ( 'json' !== $format && 'yaml' !== $format ) {
+			// A flat cell: "FINGERPRINT (expires DATE)", one per certificate.
+			$rows = array_map(
+				static function ( $row ) {
+					$row['certificates'] = implode( '; ', array_map( static fn( $c ) => is_array( $c ) ? sprintf( '%s (expires %s)', $c['fingerprint_sha256'], $c['expires_on'] ) : $c, $row['certificates'] ) );
+
+					return $row;
+				},
+				$rows
+			);
+		}
+
 		if ( 'table' === $format ) {
 			// Messages carry admin-controlled text; strip terminal controls.
 			$rows = array_map( static fn( $row ) => array_map( __NAMESPACE__ . '\\Preflight\\terminal_safe', $row ), $rows );
 		}
 
-		WP_CLI\Utils\format_items( $format, $rows, array( 'key', 'label', 'entity_id', 'status', 'offered', 'email_domains', 'sites', 'role_map' ) );
+		WP_CLI\Utils\format_items( $format, $rows, array( 'key', 'label', 'entity_id', 'status', 'offered', 'email_domains', 'sites', 'role_map', 'certificates' ) );
 	}
 
 	/**
@@ -82,6 +94,7 @@ class CLI_Idp {
 				'email_domains' => implode( ',', $entry['email_domains'] ),
 				'sites'         => array() === $entry['sites'] ? 'all' : implode( ',', $entry['sites'] ),
 				'role_map'      => array() === $map ? 'default role only' : sprintf( '%d group(s)', count( $map ) ),
+				'certificates'  => $primary ? array() : self::certificates( $entry ),
 			);
 		}
 
@@ -101,6 +114,7 @@ class CLI_Idp {
 				'email_domains' => implode( ',', $entry['email_domains'] ),
 				'sites'         => array() === $entry['sites'] ? 'all' : implode( ',', $entry['sites'] ),
 				'role_map'      => array() === $entry['role_map'] ? 'default role only' : sprintf( '%d group(s)', count( $entry['role_map'] ) ),
+				'certificates'  => self::certificates( $entry ),
 			);
 		}
 
@@ -121,9 +135,31 @@ class CLI_Idp {
 				'email_domains' => '',
 				'sites'         => '',
 				'role_map'      => '',
+				'certificates'  => 'certs' === $reason ? array( 'unreadable' ) : array(),
 			);
 		}
 
 		return $rows;
+	}
+
+	/**
+	 * An entry's certificates as public facts: fingerprint and expiry, or
+	 * "unreadable" for one that does not parse.
+	 *
+	 * @param array $entry A registry entry.
+	 * @return array<int,array|string>
+	 */
+	private static function certificates( array $entry ) {
+		return array_map(
+			static function ( $cert ) {
+				$details = Idps\cert_details( $cert );
+
+				return null === $details ? 'unreadable' : array(
+					'fingerprint_sha256' => $details['fingerprint'],
+					'expires_on'         => $details['expires_on'],
+				);
+			},
+			array_values( (array) ( $entry['certs'] ?? array() ) )
+		);
 	}
 }

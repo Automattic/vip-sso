@@ -861,4 +861,50 @@ class AdminIdpsTest extends TestCase {
 		$this->assertStringNotContainsString( 'get_site_option(', $source );
 		$this->assertStringNotContainsString( 'new \\OneLogin\\Saml2\\Auth', $source );
 	}
+
+	// ---- certificates (PA-vip-sso-224) ----
+
+	/** @dataProvider weak_keys */
+	public function test_a_certificate_with_a_weak_key_is_refused_at_save_and_the_message_names_the_minimum( string $kind ): void {
+		$url = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( $kind ) ) ) );
+
+		$this->assertStringContainsString( 'vip_sso_idp_reason=cert_key', $url );
+		$this->assertSame( array(), $this->stored_keys() );
+		$this->assertSame( 'cert', $this->events( 'idp_list_change_refused' )[0]['field'] );
+		$this->assertStringContainsString( '2048', AdminIdps\reason_message( 'cert_key' ) );
+		$this->assertStringContainsString( '256', AdminIdps\reason_message( 'cert_key' ) );
+	}
+
+	public static function weak_keys(): array {
+		return array( 'RSA 1024' => array( 'rsa1024' ), 'EC P-224' => array( 'ec224' ), 'DSA' => array( 'dsa' ) );
+	}
+
+	public function test_a_certificate_with_an_rsa_2048_or_p256_key_is_saved(): void {
+		foreach ( array( 'rsa2048', 'ec256' ) as $kind ) {
+			$this->assertStringContainsString( 'vip_sso_idp_result=saved', $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( $kind ) ) ) ) );
+			$this->assertSame( array( 'brand-b' ), $this->stored_keys() );
+		}
+	}
+
+	public function test_the_page_shows_each_certificates_fingerprint_and_expiry_in_a_table_with_headers(): void {
+		$this->seed( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert( 1 ), VIP_SSO_Test_Idps::cert( 2 ) ) ) ) ) );
+		$_GET = array();
+
+		$html = $this->page();
+
+		$this->assertStringContainsString( 'SHA-256 fingerprint', $html );
+		$this->assertSame( 2, preg_match_all( '/<code>([0-9A-F]{2}:){31}[0-9A-F]{2}<\/code>/', $html ) );
+		$this->assertMatchesRegularExpression( '/<th scope="col">Expires<\/th>/', $html );
+		$this->assertStringNotContainsString( 'BEGIN CERTIFICATE', $html );
+	}
+
+	public function test_a_stored_entry_with_a_now_refused_key_is_named_on_the_page_with_the_reason(): void {
+		$this->seed( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'rsa1024' ) ) ) ) ) );
+		$_GET = array();
+
+		$html = $this->page();
+
+		$this->assertStringContainsString( 'Identity provider brand-b was not loaded.', $html );
+		$this->assertStringContainsString( AdminIdps\reason_message( 'cert_key' ), $html );
+	}
 }

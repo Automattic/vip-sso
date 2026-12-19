@@ -14,6 +14,14 @@
 - **The recovery text names an invalid `require_2fa` value.** It says the value is not a recognized on or off value, is ignored, and that the site falls back to the Settings screen option, whose default is off.
 - **One refusal text for every two-factor refusal.** It no longer says whether the account has a factor (RT-P-06). The audit reason is unchanged.
 - **Two-factor trust edges.** A factor added in a setup-pass session is trusted on the site the pass was for, even when the session revalidated with a factor that site does not count, and on no sibling. A reset of the factor a Two Factor-only session passed with is judged on a record the session keeps of that factor, not on the live list the reset has just emptied; with no record the factor stays trusted nowhere, and the user now gets an admin notice and the audit line `two_factor_enrollment_untrusted`. The setup-session capability backstop no longer reads the current user on a request whose cookie sessions are known not to be setup sessions.
+### Security
+
+- **Additional identity providers must use a certificate with a strong key.** A signing certificate with an RSA key under 2048 bits, an elliptic curve key under 256 bits or a DSA key is refused. The identity providers screen refuses the save and names the minimum, and an entry set in code or already stored is not loaded (reason `cert_key`). The `idp_credentials` preflight check fails with the entry's key and the reason. The primary identity provider is not affected.
+- **The entity ID check sees primary metadata supplied through `wpsimplesaml_idp_metadata_xml`.** An additional identity provider can no longer reuse an entity ID that a filter callback supplies as the primary's, at save, at load and in preflight.
+
+### Added
+
+- **Certificate fingerprints.** The identity providers screen and `wp vip-sso idp list` (a new `certificates` column) show each additional identity provider's certificate SHA-256 fingerprint and expiry date, to compare with the identity provider's console.
 
 ## 0.18.0 - 2026-12-17
 
