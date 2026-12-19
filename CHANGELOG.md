@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The identity provider registry applies the primary's metadata filter once per request in every list shape.** With additional identity providers listed and a metadata-only primary, the plugin's own callback on `wpsimplesaml_idp_metadata_xml` loaded the registry from inside the filter, and the registry applied the whole chain again to check entity ID collisions. The nested read now takes the entity IDs from the value the chain had reached at the plugin's callback (the paste box and site callbacks at priority 10 or earlier), so the filter runs once. A list holding only disabled entries no longer reads the filter at load at all. The save path and `wp vip-sso preflight` still read the full chain. (PA-vip-sso-233, verify 0.18.2 r1 V1-01 and r2 V2-03)
+
 ## 0.18.2 - 2026-12-19
 
 A patch release that closes the 0.18.1 known issue in two-factor authentication after SSO: on a network in per-site mode, a replaced second-factor secret (a new authenticator key, new backup codes, a newly registered security key, or a new phone number for the VIP Platform's SMS provider) now counts as a new enrollment, so a secret set on a weaker sibling site is no longer trusted on a strict one. It also keeps the two-factor turn-on time from being moved forward, binds the setup pass notices to the person and screen, and fixes how often the identity provider registry reads the primary's metadata filter. A site that does not use two-factor after SSO sees no change in behavior, except one `two_factor_secret_changed` audit line when a user replaces a second factor's secret. No schema change and no new table.

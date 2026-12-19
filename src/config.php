@@ -378,8 +378,12 @@ const IDP_METADATA_XML_LAST_PRIORITY = PHP_INT_MAX;
  * @return string
  */
 function idp_metadata_xml( $xml ) {
+	// The registry may load for the first time here. Hand it the chain's value so
+	// far, so its collision check does not apply the filter again (PA-vip-sso-233).
+	$additional = \WPVIP\SSO\Idps\with_outer_metadata( $xml, __NAMESPACE__ . '\\additional_idp' );
+
 	// An additional IdP: its own entry, whatever the paste box holds.
-	if ( null !== additional_idp() && null !== idp_from_env() ) {
+	if ( null !== $additional && null !== idp_from_env() ) {
 		return build_idp_metadata_xml( idp_from_env() );
 	}
 

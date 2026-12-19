@@ -712,4 +712,94 @@ class IdpsRegistryTest extends TestCase {
 			Idps\reset_request_state();
 		}
 	}
+
+	/**
+	 * A SAML request's metadata chain as production wires it: a probe that
+	 * counts its runs and supplies the primary's document at priority 10, then
+	 * the plugin's own callback at 11, which loads the registry on a cold request.
+	 *
+	 * @param array $calls Set to the probe's run counter, by reference.
+	 */
+	private function wire_metadata_chain( array &$calls ): void {
+		$calls = array( 'runs' => 0 );
+
+		add_filter(
+			'wpsimplesaml_idp_metadata_xml',
+			function () use ( &$calls ) {
+				++$calls['runs'];
+
+				return $this->primary_metadata( self::META_ENTITY );
+			},
+			10
+		);
+		add_filter( 'wpsimplesaml_idp_metadata_xml', 'WPVIP\\SSO\\Config\\idp_metadata_xml', 11 );
+	}
+
+	/** PA-vip-sso-233 (V1-01 rest): no additional IdP, metadata-only primary: one filter run per request. */
+	public function test_the_metadata_filter_runs_once_with_no_additional_idp(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		$calls = array();
+		$this->wire_metadata_chain( $calls );
+
+		try {
+			Idps\reset_request_state();
+			apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+			$this->assertSame( 1, $calls['runs'] );
+		} finally {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
+			Idps\reset_request_state();
+		}
+	}
+
+	/** PA-vip-sso-233 (V2-03): a list holding only disabled entries reads no filter IDs at load. */
+	public function test_the_metadata_filter_runs_once_with_only_disabled_entries(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		$calls = array();
+		$this->wire_metadata_chain( $calls );
+
+		try {
+			VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'enabled' => false ) ), VIP_SSO_Test_Idps::entry( 'brand-c', array( 'enabled' => false ) ) ) );
+			Idps\reset_request_state();
+			$calls['runs'] = 0;
+
+			apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+			$this->assertSame( 1, $calls['runs'] );
+			$this->assertSame( array( 'primary' ), array_keys( Idps\all() ) );
+			$this->assertSame( array( 'brand-b', 'brand-c' ), array_column( Idps\stored(), 'key' ) );
+
+			Idps\reset_request_state();
+			$calls['runs'] = 0;
+			Idps\all();
+			$this->assertSame( 0, $calls['runs'], 'no enabled entry: the load never reads the filter' );
+		} finally {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
+			Idps\reset_request_state();
+		}
+	}
+
+	/** PA-vip-sso-233 (V1-01 rest): enabled entries and a metadata-only primary: the nested read reuses the outer run, and the collision check still rejects. */
+	public function test_the_metadata_filter_runs_once_with_enabled_entries_and_the_collision_check_still_rejects(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+		$calls = array();
+		$this->wire_metadata_chain( $calls );
+
+		try {
+			VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'entity_id' => self::META_ENTITY ) ), VIP_SSO_Test_Idps::entry( 'brand-c' ) ) );
+			Idps\reset_request_state();
+			$calls['runs'] = 0;
+
+			apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
+			$this->assertSame( 1, $calls['runs'], 'the registry loaded inside the filter and did not apply it again' );
+			$this->assertSame( array( 'primary', 'brand-c' ), array_keys( Idps\all() ) );
+			$this->assertSame( 'entity_id_duplicate', Idps\rejected()['brand-b'] );
+			$this->assertSame( 1, $calls['runs'], 'the memoized registry runs it no more' );
+
+			// Outside a filter run the read is the full one, as the save path and preflight use it.
+			$this->assertSame( array( self::META_ENTITY ), Idps\primary_filter_entity_ids() );
+			$this->assertSame( 2, $calls['runs'] );
+		} finally {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
+			Idps\reset_request_state();
+		}
+	}
 }
