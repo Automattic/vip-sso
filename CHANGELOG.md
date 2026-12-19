@@ -39,7 +39,6 @@ Release size: 6 tickets (PA-vip-sso-221 to 226). Product code: 9 files under `sr
 
 ### Known issues
 
-- **The setup-allowed flash is not removed by uninstall.** The user meta `_vip_sso_2fa_setup_flash` is deleted when its notice is read, and expires in meaning after five minutes, but `uninstall.php` does not list it. Delete it by hand after an uninstall if wanted: `wp user meta delete <id> _vip_sso_2fa_setup_flash`.
 - **An elliptic curve certificate passes the key size floor, but php-saml does not verify ECDSA signatures** (a known limit since before 0.18.0), so an additional identity provider that signs with ECDSA still fails every sign-in.
 - **The stale-binding warning looks at the first 5000 bindings only.** It says so in `detail.stale_bindings_truncated`.
 - **No new red-team pass.** This patch goes through the release verification, not a new adversarial review. The last red-team audit is still `e06a1ec` (0.18.0).
