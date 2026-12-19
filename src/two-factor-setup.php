@@ -1011,25 +1011,45 @@ function run_pass_operation( $user_id, $op ) {
 			return 'refused';
 		}
 
-		// One-use flash for the person who granted it: the notice below shows
-		// only against this, never on a query argument alone.
-		update_user_meta(
-			$by,
-			PASS_FLASH_META,
-			array(
-				'user' => $user_id,
-				'at'   => time(),
-			)
-		);
+		note_pass_flash( $by, $user_id, 'granted' );
 
 		return 'granted';
 	}
 
 	if ( 'revoke' === $op ) {
-		return revoke_pass( $user_id ) ? 'revoked' : 'refused';
+		if ( ! revoke_pass( $user_id ) ) {
+			return 'refused';
+		}
+
+		note_pass_flash( $by, $user_id, 'revoked' );
+
+		return 'revoked';
 	}
 
 	return 'refused';
+}
+
+/**
+ * Keep a one-use flash for the administrator who just changed a pass: the
+ * notice below shows only against this, never on a query argument alone. It
+ * names the person it was made for, the administrator and the result, so it
+ * shows on that user's screen, to that administrator, for that result.
+ *
+ * @param int    $by      Administrator who changed the pass.
+ * @param int    $user_id User the pass is for.
+ * @param string $result  `granted` or `revoked`.
+ */
+function note_pass_flash( $by, $user_id, $result ) {
+	update_user_meta(
+		(int) $by,
+		PASS_FLASH_META,
+		array(
+			'user'   => (int) $user_id,
+			'by'     => (int) $by,
+			'result' => (string) $result,
+			'at'     => time(),
+		)
+	);
 }
 
 /**
@@ -1064,7 +1084,9 @@ function pass_result_notice() {
 		return;
 	}
 
-	if ( 'granted' === $result && ! consume_pass_flash() ) {
+	// The two notices that make a claim about a pass show only against a flash
+	// made for this screen's user, by this administrator, for this result.
+	if ( in_array( $result, array( 'granted', 'revoked' ), true ) && ! consume_pass_flash( $result ) ) {
 		return;
 	}
 
@@ -1072,12 +1094,16 @@ function pass_result_notice() {
 }
 
 /**
- * Take the current user's one-use "setup allowed" flash: true once after a
- * real grant made in the last few minutes, false for any other request.
+ * Take the current user's one-use pass flash: true once after a real grant or
+ * revoke made in the last few minutes by this administrator, for the user whose
+ * screen this is, with the same result. False for any other request, which
+ * leaves a flash that was made for another screen or result in place until it
+ * lapses.
  *
+ * @param string $result `granted` or `revoked`, from the query argument.
  * @return bool
  */
-function consume_pass_flash() {
+function consume_pass_flash( $result ) {
 	$user_id = (int) get_current_user_id();
 	$flash   = $user_id > 0 ? get_user_meta( $user_id, PASS_FLASH_META, true ) : null;
 
@@ -1085,9 +1111,22 @@ function consume_pass_flash() {
 		return false;
 	}
 
+	if ( (int) ( $flash['at'] ?? 0 ) + PASS_FLASH_SECONDS < time() ) {
+		delete_user_meta( $user_id, PASS_FLASH_META );
+
+		return false;
+	}
+
+	// The edit screen names its user; the profile screen has none and is the current user's own.
+	$screen = isset( $_GET['user_id'] ) ? absint( wp_unslash( $_GET['user_id'] ) ) : $user_id; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only; compared with the flash.
+
+	if ( (int) ( $flash['user'] ?? 0 ) !== $screen || (int) ( $flash['by'] ?? 0 ) !== $user_id || (string) ( $flash['result'] ?? '' ) !== (string) $result ) {
+		return false;
+	}
+
 	delete_user_meta( $user_id, PASS_FLASH_META );
 
-	return (int) ( $flash['at'] ?? 0 ) + PASS_FLASH_SECONDS >= time();
+	return true;
 }
 
 

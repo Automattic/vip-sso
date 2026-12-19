@@ -1475,6 +1475,7 @@ class TwoFactorSetupTest extends TestCase {
 		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
 
 		$_GET['vip_sso_2fa_setup'] = 'granted';
+		$_GET['user_id']           = self::USER;
 
 		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a query argument alone shows nothing' );
 
@@ -1496,21 +1497,93 @@ class TwoFactorSetupTest extends TestCase {
 		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
 
 		$_GET['vip_sso_2fa_setup'] = 'granted';
+		$_GET['user_id']           = self::USER;
 		$this->sign_in_as( 31, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
 
 		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'another administrator never sees it' );
 
 		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
-		update_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', [ 'user' => self::USER, 'at' => time() - 3600 ] );
+		update_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', [ 'user' => self::USER, 'by' => self::ADMIN, 'result' => 'granted', 'at' => time() - 3600 ] );
 
 		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a stale flash shows nothing' );
 		$this->assertSame( '', (string) get_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', true ), 'and is gone' );
 	}
 
-	public function test_the_other_pass_results_still_show_without_a_flash(): void {
-		$_GET['vip_sso_2fa_setup'] = 'revoked';
+	public function test_the_setup_allowed_flash_names_the_user_the_administrator_and_the_result(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
 
-		$this->assertStringContainsString( 'Setup pass revoked.', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ) );
+		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
+
+		$flash = get_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', true );
+
+		$this->assertSame( self::USER, $flash['user'] );
+		$this->assertSame( self::ADMIN, $flash['by'] );
+		$this->assertSame( 'granted', $flash['result'] );
+	}
+
+	public function test_the_setup_allowed_notice_shows_only_on_the_screen_of_the_user_it_was_granted_for(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
+
+		$_GET['vip_sso_2fa_setup'] = 'granted';
+
+		foreach ( [ 31, self::ADMIN ] as $other_screen ) {
+			$_GET['user_id'] = $other_screen;
+
+			$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a link to the screen of user ' . $other_screen );
+		}
+
+		$_GET['vip_sso_2fa_setup'] = 'revoked';
+		$_GET['user_id']           = self::USER;
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a granted flash never serves a revoked notice' );
+
+		$_GET['vip_sso_2fa_setup'] = 'granted';
+
+		$this->assertStringContainsString( 'Setup allowed.', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'the flash survived the wrong screens and serves the right one' );
+	}
+
+	public function test_the_setup_pass_revoked_notice_needs_a_real_revoke_by_this_administrator_on_this_screen(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->user( 31, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
+
+		$_GET['vip_sso_2fa_setup'] = 'revoked';
+		$_GET['user_id']           = self::USER;
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a query argument alone shows nothing, with a live pass' );
+
+		$this->assertSame( 'revoked', run_pass_operation( self::USER, 'revoke' ) );
+
+		$this->sign_in_as( 31, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'another administrator never sees it' );
+
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$_GET['user_id'] = 31;
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'nor on another user\'s screen' );
+
+		$_GET['user_id'] = self::USER;
+		$shown           = $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' );
+
+		$this->assertStringContainsString( 'Setup pass revoked.', $shown );
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'one use' );
+	}
+
+	public function test_a_refused_result_still_shows_without_a_flash(): void {
+		$_GET['vip_sso_2fa_setup'] = 'refused';
+
+		$this->assertStringContainsString( 'The setup pass was not changed.', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ) );
 	}
 
 	public function test_the_setup_session_notice_promises_no_duration_on_the_fail_closed_path(): void {

@@ -130,6 +130,8 @@ function handle_save() {
 		'vip_sso_idp_key'    => $result['key'],
 		// Warn-only (plan D8): a saved role map that grants Super Admin gets a notice, nothing is refused.
 		'vip_sso_idp_notice' => $result['ok'] && role_map_names_superadmin( (string) ( $post[ PREFIX . 'role_map' ] ?? '' ) ) ? 'superadmin' : '',
+		// Warn-only too: an elliptic curve certificate passes the key floor but cannot verify a sign-in.
+		'vip_sso_idp_warn'   => $result['warn'] ?? '',
 	);
 
 	wp_safe_redirect( page_url( array_filter( $args ) ) );
@@ -266,12 +268,29 @@ function save( array $post ) {
 	write_list( $list );
 	log_changed( $editing ? 'update' : 'add', $entry['key'], $editing ? array_keys( array_filter( $entry, static fn( $value, $name ) => $value !== $old[ $name ], ARRAY_FILTER_USE_BOTH ) ) : array(), count( $list ) );
 
-	return array(
+	$saved = array(
 		'ok'     => true,
 		'reason' => '',
 		'field'  => '',
 		'key'    => $entry['key'],
 	);
+
+	if ( array() !== array_filter( $entry['certs'], __NAMESPACE__ . '\\cert_is_ec' ) ) {
+		$saved['warn'] = 'ec';
+	}
+
+	return $saved;
+}
+
+/**
+ * Whether a saved certificate has an elliptic curve key (the save warns: the
+ * key floor accepts it, but VIP SSO cannot verify ECDSA signatures).
+ *
+ * @param string $cert Certificate.
+ * @return bool
+ */
+function cert_is_ec( $cert ) {
+	return \WPVIP\SSO\Preflight\cert_key_is_ec( $cert );
 }
 
 /**
@@ -714,6 +733,28 @@ function render() {
 }
 
 /**
+ * The Role map field's help text, by what VIP_SAML_MANAGE_ROLES says: off, on,
+ * or not set (a map still applies, but an empty one changes no role of an
+ * existing account, because an additional identity provider with no map
+ * manages nothing). Fixed text.
+ *
+ * @return string
+ */
+function role_map_help() {
+	$manage = \WPVIP\SSO\env_flag( 'VIP_SAML_MANAGE_ROLES', false );
+
+	if ( false === $manage ) {
+		return __( 'For example {"Editors":"editor"}. VIP_SAML_MANAGE_ROLES is off, so roles are not managed: this map is not applied, and an empty map changes no role of an existing account.', 'vip-sso' );
+	}
+
+	if ( null === $manage ) {
+		return __( 'For example {"Editors":"editor"}. VIP_SAML_MANAGE_ROLES is not set, so roles are managed only while this map has entries: an empty map changes no role of an existing account, and a new account gets the default role.', 'vip-sso' );
+	}
+
+	return __( 'For example {"Editors":"editor"}. Empty means the default role only.', 'vip-sso' );
+}
+
+/**
  * The result of the last action, from fixed sentences only.
  *
  * @param string $result `saved`, `removed` or `refused`.
@@ -732,6 +773,14 @@ function render_notice( $result, $reason, array $stash ) {
 				'<div class="notice notice-warning" role="status"><p><strong>%1$s</strong> %2$s</p></div>',
 				esc_html__( 'Warning:', 'vip-sso' ),
 				esc_html__( 'This identity provider\'s role map grants Super Admin. People it signs in with those groups become Super Admins on this network, and this identity provider is run by another organization. It was saved as entered; remove the entry from the role map if that is not intended.', 'vip-sso' )
+			);
+		}
+
+		if ( 'saved' === $result && 'ec' === query_arg( 'vip_sso_idp_warn' ) ) {
+			printf(
+				'<div class="notice notice-warning" role="status"><p><strong>%1$s</strong> %2$s</p></div>',
+				esc_html__( 'Warning:', 'vip-sso' ),
+				esc_html__( 'A signing certificate here has an elliptic curve (EC) key. VIP SSO cannot verify ECDSA signatures, so every sign-in through this identity provider will fail. It was saved as entered; ask the identity provider for an RSA signing certificate of 2048 bits or more.', 'vip-sso' )
 			);
 		}
 	} elseif ( 'refused' === $result ) {
@@ -895,7 +944,7 @@ function render_form( array $stash, $entry, $count ) {
 		),
 		__( 'Roles', 'vip-sso' )             => array(
 			array( 'role_attribute', __( 'Group attribute (optional)', 'vip-sso' ), 'text', '', false ),
-			array( 'role_map', __( 'Role map (optional JSON)', 'vip-sso' ), 'area', false === \WPVIP\SSO\env_flag( 'VIP_SAML_MANAGE_ROLES', false ) ? __( 'For example {"Editors":"editor"}. VIP_SAML_MANAGE_ROLES is off, so roles are not managed: this map is not applied, and an empty map changes no role of an existing account.', 'vip-sso' ) : __( 'For example {"Editors":"editor"}. Empty means the default role only.', 'vip-sso' ), false ),
+			array( 'role_map', __( 'Role map (optional JSON)', 'vip-sso' ), 'area', role_map_help(), false ),
 		),
 	);
 

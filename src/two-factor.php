@@ -1005,21 +1005,28 @@ function rate_limit_wait( $user ) {
 }
 
 /**
- * The wait message shown in the challenge's alert region.
+ * The wait message shown in the challenge's alert region. It names a band, not
+ * the seconds: Two Factor's per-user delay grows with the user's recent wrong
+ * codes, and whoever holds a challenge should not read that count off it.
  *
  * @param int $seconds Seconds to wait.
  * @return string
  */
 function rate_limit_message( $seconds ) {
+	$seconds = (int) $seconds;
+
+	if ( $seconds <= 60 ) {
+		$wait = __( 'a minute', 'vip-sso' );
+	} elseif ( $seconds <= 300 ) {
+		$wait = __( 'a few minutes', 'vip-sso' );
+	} else {
+		$wait = __( 'several minutes', 'vip-sso' );
+	}
+
 	return sprintf(
-		/* translators: %d: seconds to wait before the next code. */
-		_n(
-			'Too many attempts in a short time. Your code was not checked. Wait %d second, then enter a code again.',
-			'Too many attempts in a short time. Your code was not checked. Wait %d seconds, then enter a code again.',
-			(int) $seconds,
-			'vip-sso'
-		),
-		(int) $seconds
+		/* translators: %s: how long to wait, such as "a minute" or "a few minutes". */
+		__( 'Too many attempts in a short time. Your code was not checked. Wait %s, then enter a code again.', 'vip-sso' ),
+		$wait
 	);
 }
 

@@ -9,6 +9,16 @@
 ### Fixed
 
 - **The identity provider registry reads the primary's filter-supplied entity IDs once per load.** With a metadata-only primary, the `wpsimplesaml_idp_metadata_xml` chain ran once per enabled additional identity provider (up to 9) on every registry load. It now runs once, in `load()`, before the build. A site callback on that filter that reads the registry gets a clean, uncached, primary-only answer, and a registry is never cached without the entity ID collision check. (PA-vip-sso-229, verify R2-01, R2-02, R2-03)
+- **The "Setup allowed" and "Setup pass revoked" notices are bound to the person and the screen.** The one-use flash (`_vip_sso_2fa_setup_flash`) now records the user the pass was changed for, the administrator who changed it and the result. A notice shows only to that administrator, on that user's screen, for that result, and only within five minutes. Before, any request with `?vip_sso_2fa_setup=granted` right after a grant could show it on another user's screen, and `?vip_sso_2fa_setup=revoked` showed "Setup pass revoked." from the query argument alone. (PA-vip-sso-230, red-team PR-181-05)
+- **The wait text no longer shows Two Factor's exact backoff.** A code sent while Two Factor holds the user back now gets "Wait a minute", "Wait a few minutes" or "Wait several minutes" instead of a number of seconds, which showed whoever held a challenge how often the real user had mistyped a code recently. The challenge and confirm screen behave as before otherwise. (PA-vip-sso-230, red-team PR-181-07)
+
+### Added
+
+- **An elliptic curve certificate gets a warning.** An EC P-256 key passes the key floor, but the bundled xmlseclibs cannot verify ECDSA, so every sign-in through that identity provider fails. The identity providers screen saves the entry and warns, and `wp vip-sso preflight` warns in `idp_credentials` (additional identity providers) and `idp_certificate` (the primary). Nothing is refused. (PA-vip-sso-230, red-team PR-181-06)
+
+### Changed
+
+- **The Role map help text covers `VIP_SAML_MANAGE_ROLES` not set.** It now says roles are managed only while the map has entries, an empty map changes no role of an existing account, and a new account gets the default role. Off and on are unchanged. (PA-vip-sso-230)
 
 ## 0.18.1 - 2026-12-18
 

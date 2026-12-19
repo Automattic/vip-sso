@@ -711,7 +711,7 @@ class TwoFactorTest extends TestCase {
 
 		$this->assertSame( 200, $response['status'] );
 		$this->assertStringContainsString( 'id="login_error" role="alert"', $response['html'], 'in the existing alert region' );
-		$this->assertStringContainsString( 'Wait 3 seconds, then enter a code again.', $response['html'], 'rounded up from the delay' );
+		$this->assertStringContainsString( 'Wait a minute, then enter a code again.', $response['html'], 'a band, not the delay' );
 		$this->assertStringContainsString( 'Your code was not checked.', $response['html'] );
 		$this->assertSame( 0, $this->judged(), 'not even the right code is checked while limited' );
 		$this->assertSame( [], $GLOBALS['__wp_auth_cookies_sent'] );
@@ -727,7 +727,14 @@ class TwoFactorTest extends TestCase {
 
 		$response = $this->post( '123456', $this->form_token( $response ) );
 
-		$this->assertStringContainsString( 'Wait 1 second, then', $response['html'], 'singular' );
+		$this->assertStringContainsString( 'Wait a minute, then', $response['html'], 'the shortest band' );
+
+		foreach ( [ 61 => 'a few minutes', 300 => 'a few minutes', 301 => 'several minutes', 3600 => 'several minutes', 1 => 'a minute', 60 => 'a minute' ] as $seconds => $band ) {
+			$text = \WPVIP\SSO\TwoFactor\rate_limit_message( $seconds );
+
+			$this->assertStringContainsString( 'Wait ' . $band . ', then enter a code again.', $text, $seconds . ' seconds' );
+			$this->assertSame( 0, preg_match( '/\d/', $text ), 'no number of seconds in the text' );
+		}
 
 		$GLOBALS['__two_factor']['rate_limited'] = [];
 

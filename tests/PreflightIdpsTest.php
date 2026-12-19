@@ -400,6 +400,36 @@ class PreflightIdpsTest extends TestCase {
 
 		putenv( 'VIP_SAML_MANAGE_ROLES=true' );
 		$this->assertStringContainsString( 'Empty means the default role only.', $render() );
+
+		putenv( 'VIP_SAML_MANAGE_ROLES' );
+		$unset = $render();
+		$this->assertStringNotContainsString( 'Empty means the default role only.', $unset, 'not set is not the same as on' );
+		$this->assertStringContainsString( 'VIP_SAML_MANAGE_ROLES is not set, so roles are managed only while this map has entries: an empty map changes no role of an existing account, and a new account gets the default role.', $unset );
+	}
+
+	public function test_an_elliptic_curve_certificate_warns_in_idp_credentials_and_an_rsa_one_does_not(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'ec256' ) ) ) ) ) );
+
+		$check = $this->check( run(), 'idp_credentials' );
+
+		$this->assertSame( 'warn', $check['status'], 'warn, not fail: the key passes the floor' );
+		$this->assertStringContainsString( 'Identity provider brand-b: signing certificate 1 of 1 has an elliptic curve (EC) key. VIP SSO cannot verify ECDSA signatures, so every sign-in through this identity provider will fail.', $check['message'] );
+		$this->assertArrayHasKey( 'brand-b', $check['detail']['idps'], 'the entry still loads' );
+
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'certs' => array( VIP_SSO_Test_Idps::cert_with_key( 'rsa2048' ) ) ) ) ) );
+
+		$this->assertSame( 'pass', $this->check( run(), 'idp_credentials' )['status'] );
+	}
+
+	public function test_an_elliptic_curve_primary_certificate_warns_in_idp_certificate(): void {
+		putenv( 'VIP_SAML_IDP_CERT=' . VIP_SSO_Test_Idps::cert_with_key( 'ec256' ) );
+		Idps\reset_request_state();
+
+		$check = $this->check( run(), 'idp_certificate' );
+
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertStringContainsString( 'has an elliptic curve (EC) key', $check['message'] );
+		$this->assertSame( 1, $check['detail']['ec_key_certs'] );
 	}
 
 	private function bind_to( int $user_id, string $entity ): void {
