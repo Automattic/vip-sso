@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The two-factor turn-on time is recorded when the requirement changes, not on first read.** On a network in per-site mode, a site that requires two-factor in `refuse` mode through a constant, `VIP_SSO_CONFIG`, an environment variable or a config source now has its turn-on time recorded on the next request of any kind (front end, admin, cron, CLI, REST), and cleared the same way when such a source moves the site off `refuse` mode or off required. Before, the time was written the first time a sign-in read it, so a person who enrolled a factor on a weaker sibling site first could have it counted. One autoloaded per-site option (`vip_sso_2fa_requirement_fp`) holds the last state; an unchanged request writes nothing. If the write fails, no factor with a trust row counts on that site until the next request records it. Uninstall removes the new option. (PA-vip-sso-221)
+
 ## 0.18.0 - 2026-12-17
 
 VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. Two-factor authentication after SSO shipped in 0.17.0, below. Read [Use more than one identity provider](docs/guides/multiple-idps.md).

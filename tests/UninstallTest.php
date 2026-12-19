@@ -523,7 +523,7 @@ class UninstallTest extends TestCase {
 	 * @preserveGlobalState disabled
 	 */
 	public function test_a_single_site_uninstall_deletes_the_two_factor_required_since_option(): void {
-		$GLOBALS['__wp_options'] = [ 'vip_sso_2fa_required_since' => 1700000000, 'someone_elses' => 1 ];
+		$GLOBALS['__wp_options'] = [ 'vip_sso_2fa_required_since' => 1700000000, 'vip_sso_2fa_requirement_fp' => 'refuse', 'someone_elses' => 1 ];
 
 		define( 'WP_UNINSTALL_PLUGIN', 'vip-sso/vip-sso.php' );
 
@@ -547,6 +547,7 @@ class UninstallTest extends TestCase {
 		foreach ( [ 1, 2, 3 ] as $site ) {
 			$GLOBALS['__wp_option_rows'][ $site ] = [
 				'vip_sso_2fa_required_since' => [ 'value' => 1700000000, 'autoload' => false ],
+				'vip_sso_2fa_requirement_fp' => [ 'value' => 'refuse', 'autoload' => true ],
 				'someone_elses'              => [ 'value' => 1, 'autoload' => true ],
 			];
 		}
@@ -557,6 +558,7 @@ class UninstallTest extends TestCase {
 
 		foreach ( [ 1, 2, 3 ] as $site ) {
 			$this->assertArrayNotHasKey( 'vip_sso_2fa_required_since', $GLOBALS['__wp_option_rows'][ $site ], 'site ' . $site );
+			$this->assertArrayNotHasKey( 'vip_sso_2fa_requirement_fp', $GLOBALS['__wp_option_rows'][ $site ], 'site ' . $site );
 			$this->assertArrayHasKey( 'someone_elses', $GLOBALS['__wp_option_rows'][ $site ], 'site ' . $site );
 		}
 	}
@@ -566,6 +568,8 @@ class UninstallTest extends TestCase {
 		$this->assertSame( 'vip_sso_2fa_required_since', \WPVIP\SSO\TwoFactor\REQUIRED_SINCE_OPTION );
 		$this->assertSame( '_vip_sso_2fa_trust', \WPVIP\SSO\TwoFactor\TRUST_META );
 		$this->assertStringContainsString( "const UNINSTALL_REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';", (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' ) );
+		$this->assertSame( 'vip_sso_2fa_requirement_fp', \WPVIP\SSO\TwoFactor\REQUIREMENT_FINGERPRINT_OPTION );
+		$this->assertStringContainsString( "const UNINSTALL_REQUIREMENT_FP_OPTION = 'vip_sso_2fa_requirement_fp';", (string) file_get_contents( dirname( __DIR__ ) . '/uninstall.php' ) );
 	}
 
 	/**
