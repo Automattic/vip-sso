@@ -219,7 +219,7 @@ runtime_config:
       help: Extra hosts sign-in may hand off to, besides the network's own sites.
 
 release:
-  plugin_version: 0.18.1
+  plugin_version: 0.18.2
   version_strategy: latest
   migration_required: false
-  changelog: Patch release with two-factor and additional identity provider fixes (certificate fingerprints, a certificate key size floor, new preflight warnings). Nothing changes on a site that uses neither, except the new preflight warnings.
+  changelog: Patch release for two-factor after SSO. A replaced second-factor secret, including the VIP SMS phone number, now counts as a new enrollment, and the two-factor turn-on time can no longer be moved forward. Also fixes how often the identity provider registry reads the metadata filter. Nothing changes on a site that does not use two-factor, except one audit line when a user replaces a second factor's secret.

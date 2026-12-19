@@ -112,6 +112,8 @@ From WP Admin:
 1. Open the user's edit screen (**Users**, then the user).
 2. In **SSO two-factor setup**, select **Allow setup for 72 hours**. Select **Revoke** to take it back.
 
+The screen then confirms the change with "Setup allowed. The user can now sign in once to set up two-factor authentication." or "Setup pass revoked." Since 0.18.2 that notice shows only to the administrator who made the change, on that user's screen, for that result and within five minutes; a link that carries the result in its address shows nothing on its own.
+
 The row appears only while two-factor after SSO is on, on another user's edit screen, for a user who can edit that user. The button appears only when your own session passed a second factor, with VIP SSO's challenge or with Two Factor on a password sign-in (the Email provider does not count). A session without one sees "Your session did not use two-factor authentication, so you cannot allow setup. Sign in again with a code to do it." You cannot allow setup for yourself. The server refuses a grant the button would not offer: for a user who already has a second factor, and while the site is in `enroll` mode. Revoking needs only permission to edit the user, not a session that used a code. WP-CLI is not held to these two rules: it grants in both cases, and warns only about `enroll` mode. On a network, use the user's edit screen on the site, not in Network Admin.
 
 With WP-CLI:
