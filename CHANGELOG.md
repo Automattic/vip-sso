@@ -13,6 +13,7 @@
 - **The setup session notice promises no duration when the session cannot be read.** It says the session "ends soon" instead of "about 1 minute".
 - **The recovery text names an invalid `require_2fa` value.** It says the value is not a recognized on or off value, is ignored, and that the site falls back to the Settings screen option, whose default is off.
 - **One refusal text for every two-factor refusal.** It no longer says whether the account has a factor (RT-P-06). The audit reason is unchanged.
+- **Two-factor trust edges.** A factor added in a setup-pass session is trusted on the site the pass was for, even when the session revalidated with a factor that site does not count, and on no sibling. A reset of the factor a Two Factor-only session passed with is judged on a record the session keeps of that factor, not on the live list the reset has just emptied; with no record the factor stays trusted nowhere, and the user now gets an admin notice and the audit line `two_factor_enrollment_untrusted`. The setup-session capability backstop no longer reads the current user on a request whose cookie sessions are known not to be setup sessions.
 
 ## 0.18.0 - 2026-12-17
 

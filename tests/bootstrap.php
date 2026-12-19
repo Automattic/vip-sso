@@ -1551,6 +1551,9 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 		public function get_all() {
 			return array_values( $GLOBALS['__wp_sessions'][ $this->user_id ] ?? [] );
 		}
+		public function update( $token, $session ) {
+			$GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] = $session;
+		}
 		public function destroy( $token ) {
 			unset( $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] );
 		}

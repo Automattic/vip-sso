@@ -70,6 +70,7 @@ function bootstrap() {
 	add_filter( 'determine_current_user', '\\WPVIP\\SSO\\Security\\user_resolution_ended', PHP_INT_MAX );
 	add_filter( 'map_meta_cap', __NAMESPACE__ . '\\restrict_setup_caps', 0, 4 );
 	add_filter( 'user_has_cap', __NAMESPACE__ . '\\restrict_setup_allcaps', PHP_INT_MAX, 4 );
+	add_action( 'auth_cookie_valid', __NAMESPACE__ . '\\note_cookie_setup_verdict', 10, 2 );
 	add_action( 'user_profile_update_errors', __NAMESPACE__ . '\\guard_profile', 0, 3 );
 	add_filter( 'rest_pre_insert_user', __NAMESPACE__ . '\\guard_rest_user', 10, 2 );
 	add_filter( 'rest_request_before_callbacks', __NAMESPACE__ . '\\refuse_rest_user_change', 0, 3 );
@@ -265,7 +266,7 @@ function restrict_setup_caps( $caps, $cap, $user_id, $args = array() ) {
  * @return bool[]
  */
 function restrict_setup_allcaps( $allcaps, $caps = array(), $args = array(), $user = null ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.Found -- hook callback: WordPress passes all four.
-	if ( ! is_object( $user ) || empty( $user->ID ) || \WPVIP\SSO\Security\user_is_resolving() ) {
+	if ( ! is_object( $user ) || empty( $user->ID ) || setup_ruled_out( (int) $user->ID ) || \WPVIP\SSO\Security\user_is_resolving() ) {
 		return $allcaps;
 	}
 
@@ -288,6 +289,56 @@ function restrict_setup_allcaps( $allcaps, $caps = array(), $args = array(), $us
 	}
 
 	return $allcaps;
+}
+
+/**
+ * Action callback for `auth_cookie_valid`: note, for each cookie core accepts,
+ * whether its session is a live setup session. Only a session that was read and
+ * is not one is noted (`false`); anything else (unreadable, no token) leaves no
+ * verdict, so the checks that follow still run in full (fail closed).
+ *
+ * @param array    $cookie_elements Parsed cookie: username, expiration, token, hmac, scheme.
+ * @param \WP_User $user            The user the cookie validated as.
+ */
+function note_cookie_setup_verdict( $cookie_elements, $user = null ) {
+	$user_id = is_object( $user ) ? (int) ( $user->ID ?? 0 ) : 0;
+	$token   = is_array( $cookie_elements ) ? (string) ( $cookie_elements['token'] ?? '' ) : '';
+
+	if ( ! $user_id || '' === $token || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return;
+	}
+
+	$session = \WP_Session_Tokens::get_instance( $user_id )->get( $token );
+
+	if ( is_array( $session ) && ! \WPVIP\SSO\Security\is_live_setup_session( $session ) ) {
+		$GLOBALS['vip_sso_setup_verdicts'][ $user_id ][ $token ] = false;
+	}
+}
+
+/**
+ * Whether every cookie that authenticated this request for the user is a
+ * session known not to be a setup session, so a capability check needs no more
+ * work: no current-user read, no session read, once per capability check
+ * (verify 0.17.0 r2, R2-05). Nothing noted, a token with no verdict, or a
+ * request with no cookie (token authentication) is not ruled out.
+ *
+ * @param int $user_id The user whose capabilities are checked.
+ * @return bool
+ */
+function setup_ruled_out( $user_id ) {
+	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array();
+
+	if ( ! $tokens ) {
+		return false;
+	}
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		if ( '' === (string) $token || false !== ( $GLOBALS['vip_sso_setup_verdicts'][ $user_id ][ (string) $token ] ?? null ) ) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /**
