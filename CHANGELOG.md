@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The two-factor turn-on time can no longer be moved forward past a sibling's factor.** On a network in per-site mode: (1) a constant, `VIP_SSO_CONFIG` key or environment variable that reads the requirement as off no longer clears the turn-on time at once. The time is kept, the first off reading is recorded in the autoloaded fingerprint (`off@<time>`, audit line `two_factor_requirement_off_pending`), and the time is cleared only after 24 hours of continuous off. Reading the requirement on again inside that window keeps the original time. A save of the settings screen still clears it at once. (2) When a user enables a factor, every other site of theirs (at most 100) first records a pending requirement change, so a factor enrolled before any request reached a strict sibling is dated after that sibling's turn-on time and does not count there. (3) The turn-on time is read fresh before it is added, so a stale `notoptions` cache can no longer make `add_option()` overwrite it. An ordinary request still reads one autoloaded option and writes nothing. (PA-vip-sso-228, red-team PR-181-02, -03 and -04)
+
 ## 0.18.1 - 2026-12-18
 
 A patch release that fixes low and informational findings from the 0.17.0 and 0.18.0 reviews, in two-factor authentication after SSO and in additional identity providers. A site that uses neither sees no change in behavior, with one exception: on a network in per-site mode, each site writes one small autoloaded option (`vip_sso_2fa_requirement_fp`) on its first request after the upgrade. The new preflight warnings apply only to sites with an additional identity provider loaded.
