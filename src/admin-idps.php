@@ -39,6 +39,10 @@ const SAVE_ACTION   = 'vip_sso_idp_save';
 const REMOVE_ACTION = 'vip_sso_idp_remove';
 const PREFIX        = 'vip_sso_idp_';
 
+/** The one-use certificate warning kept for the saving administrator (site transient, per user), and how long. */
+const WARN_TRANSIENT = 'vip_sso_idp_warn_';
+const WARN_SECONDS   = 300;
+
 /** The form field each conflict reason belongs to. */
 const CONFLICT_FIELDS = array(
 	'entity_id_duplicate' => 'entity_id',
@@ -130,9 +134,20 @@ function handle_save() {
 		'vip_sso_idp_key'    => $result['key'],
 		// Warn-only (plan D8): a saved role map that grants Super Admin gets a notice, nothing is refused.
 		'vip_sso_idp_notice' => $result['ok'] && role_map_names_superadmin( (string) ( $post[ PREFIX . 'role_map' ] ?? '' ) ) ? 'superadmin' : '',
-		// Warn-only too: an elliptic curve certificate passes the key floor but cannot verify a sign-in.
-		'vip_sso_idp_warn'   => $result['warn'] ?? '',
 	);
+
+	// Warn-only too: an elliptic curve certificate passes the key floor but cannot verify a sign-in.
+	// Kept for this administrator and this site and shown once, never read from the address.
+	if ( 'ec' === ( $result['warn'] ?? '' ) ) {
+		set_site_transient(
+			WARN_TRANSIENT . (int) get_current_user_id(),
+			array(
+				'warn' => 'ec',
+				'site' => (int) get_current_blog_id(),
+			),
+			WARN_SECONDS
+		);
+	}
 
 	wp_safe_redirect( page_url( array_filter( $args ) ) );
 	exit;
@@ -705,11 +720,21 @@ function render() {
 	$stash  = is_array( $stash ) ? $stash : array();
 	$remove = query_arg( 'remove' );
 
+	$warn = get_site_transient( WARN_TRANSIENT . (int) get_current_user_id() );
+	$warn = is_array( $warn ) && (int) ( $warn['site'] ?? 0 ) === (int) get_current_blog_id() ? (string) ( $warn['warn'] ?? '' ) : '';
+
 	delete_site_transient( 'vip_sso_idp_form_' . (int) get_current_user_id() );
+
+	// Taken here, on the site it was made for, whatever the address says; shown only after a save.
+	if ( '' !== $warn ) {
+		delete_site_transient( WARN_TRANSIENT . (int) get_current_user_id() );
+	}
+
+	$warn = 'saved' === $result ? $warn : '';
 
 	echo '<div class="wrap"><h1>' . esc_html__( 'SSO identity providers', 'vip-sso' ) . '</h1>';
 
-	render_notice( $result, query_arg( 'vip_sso_idp_reason' ), $stash );
+	render_notice( $result, query_arg( 'vip_sso_idp_reason' ), $stash, $warn );
 
 	echo '<p>' . esc_html__( 'The primary identity provider is configured in the VIP SSO settings and stays as it is. Add more identity providers here when different people sign in through different providers. Each one needs its own email domains, so one provider can never sign in another provider\'s accounts.', 'vip-sso' ) . '</p>';
 
@@ -760,8 +785,9 @@ function role_map_help() {
  * @param string $result `saved`, `removed` or `refused`.
  * @param string $reason Reason code.
  * @param array  $stash  What the refused save kept.
+ * @param string $warn   `ec` when this administrator's save on this site kept an elliptic curve certificate, else ''.
  */
-function render_notice( $result, $reason, array $stash ) {
+function render_notice( $result, $reason, array $stash, $warn = '' ) {
 	if ( 'saved' === $result || 'removed' === $result ) {
 		printf(
 			'<div class="notice notice-success is-dismissible" role="status"><p>%s</p></div>',
@@ -776,7 +802,7 @@ function render_notice( $result, $reason, array $stash ) {
 			);
 		}
 
-		if ( 'saved' === $result && 'ec' === query_arg( 'vip_sso_idp_warn' ) ) {
+		if ( 'saved' === $result && 'ec' === $warn ) {
 			printf(
 				'<div class="notice notice-warning" role="status"><p><strong>%1$s</strong> %2$s</p></div>',
 				esc_html__( 'Warning:', 'vip-sso' ),

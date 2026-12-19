@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The pass notices are bound to the site, and "not changed" is a flash.** The one-use flash behind "Setup allowed", "Setup pass revoked" and "The setup pass was not changed" (`_vip_sso_2fa_setup_flash`) now records the site too, because user meta is shared by the whole network: a flash made on one site never shows on another site of the same administrator. The "not changed" notice no longer shows from `?vip_sso_2fa_setup=refused` alone; a refused grant or revoke writes the flash like the others. A flash with no site, as an older request wrote, shows nowhere. (PA-vip-sso-232, red-team PR-182-06)
+- **The wait text no longer tells how long is left.** A code sent while Two Factor holds the user back, and the confirm screen's wait, now say "Too many attempts. Wait a few minutes and try again." every time. Before, the text changed from "a minute" to "a few minutes" to "several minutes" at 60 and 300 seconds, so polling it showed when the backoff would end. (PA-vip-sso-232, red-team PR-182-07)
+
+### Fixed
+
+- **The elliptic curve certificate warning shows once, only after the save that earned it.** The warning on the SSO identity providers screen came from `vip_sso_idp_warn=ec` in the address, so a typed or shared address could show it. It is now kept for the administrator and the site that saved, shown on the next load of the screen, and gone on reload. An axe check covers the screen with the warning shown. (PA-vip-sso-232, verify 0.18.2 r1 info)
+
 ## 0.18.2 - 2026-12-19
 
 A patch release that closes the 0.18.1 known issue in two-factor authentication after SSO: on a network in per-site mode, a replaced second-factor secret (a new authenticator key, new backup codes, a newly registered security key, or a new phone number for the VIP Platform's SMS provider) now counts as a new enrollment, so a secret set on a weaker sibling site is no longer trusted on a strict one. It also keeps the two-factor turn-on time from being moved forward, binds the setup pass notices to the person and screen, and fixes how often the identity provider registry reads the primary's metadata filter. A site that does not use two-factor after SSO sees no change in behavior, except one `two_factor_secret_changed` audit line when a user replaces a second factor's secret. No schema change and no new table.
