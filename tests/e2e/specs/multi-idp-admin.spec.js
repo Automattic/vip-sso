@@ -16,7 +16,7 @@ const {
  *
  * The screen is PA-vip-sso-217's (f39de65): /wp-admin/options-general.php?page=vip-sso-idps, form fields
  * #vip_sso_idp_<name>, buttons "Add identity provider" and "Confirm removal", row links "Edit" and "Remove",
- * result notices in the query (vip_sso_idp_result=saved|removed|refused). The spec skips until
+ * result in the query (vip_sso_idp_result=saved|removed|refused; the notice itself is a one-use flash). The spec skips until
  * src/admin-idps.php exists.
  */
 

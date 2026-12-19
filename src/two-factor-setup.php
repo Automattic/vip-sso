@@ -37,6 +37,9 @@ const PASS_FLASH_META = '_vip_sso_2fa_setup_flash';
 /** How long that flash can be shown after the grant. */
 const PASS_FLASH_SECONDS = 300;
 
+/** The one-use confirm notice flash (user meta of the person who confirmed): array( result, site, at ). Lasts PASS_FLASH_SECONDS. */
+const CONFIRM_FLASH_META = '_vip_sso_2fa_confirm_flash';
+
 /** Default pass life in hours; `vip_sso_two_factor_setup_pass_hours` changes it, clamped to the bounds below. */
 const DEFAULT_PASS_HOURS = 72;
 const MIN_PASS_HOURS     = 1;
@@ -1386,8 +1389,50 @@ function handle_confirm_post() {
 	$token  = isset( $_POST['vip_sso_2fa_confirm_token'] ) ? sanitize_text_field( wp_unslash( $_POST['vip_sso_2fa_confirm_token'] ) ) : '';
 	$result = $user ? run_confirm( $user, $key, $token ) : 'refused';
 
+	update_user_meta(
+		$user_id,
+		CONFIRM_FLASH_META,
+		array(
+			'result' => (string) $result,
+			'site'   => (int) get_current_blog_id(),
+			'at'     => time(),
+		)
+	);
+
 	wp_safe_redirect( add_query_arg( 'vip_sso_2fa_confirm', $result, admin_url( 'profile.php' ) ) . '#vip-sso-2fa-confirm' );
 	exit;
+}
+
+/**
+ * Take the current user's one-use confirm flash: true once after a real
+ * confirm made in the last few minutes by this user, on this site, with the
+ * same result as the query argument. False for any other request, which
+ * leaves a flash made for another result in place until it lapses.
+ *
+ * @param string $result The result named by the query argument.
+ * @return bool
+ */
+function consume_confirm_flash( $result ) {
+	$user_id = (int) get_current_user_id();
+	$flash   = $user_id > 0 ? get_user_meta( $user_id, CONFIRM_FLASH_META, true ) : null;
+
+	if ( ! is_array( $flash ) ) {
+		return false;
+	}
+
+	if ( (int) ( $flash['at'] ?? 0 ) + PASS_FLASH_SECONDS < time() ) {
+		delete_user_meta( $user_id, CONFIRM_FLASH_META );
+
+		return false;
+	}
+
+	if ( (string) ( $flash['result'] ?? '' ) !== (string) $result || (int) ( $flash['site'] ?? 0 ) !== (int) get_current_blog_id() ) {
+		return false;
+	}
+
+	delete_user_meta( $user_id, CONFIRM_FLASH_META );
+
+	return true;
 }
 
 /**
@@ -1406,6 +1451,11 @@ function confirm_result_notice() {
 	);
 
 	if ( ! isset( $messages[ $result ] ) ) {
+		return;
+	}
+
+	// Shown only against a flash this user's own confirm made, on this site, for this result.
+	if ( ! consume_confirm_flash( $result ) ) {
 		return;
 	}
 

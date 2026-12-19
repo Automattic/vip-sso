@@ -39,7 +39,11 @@ const SAVE_ACTION   = 'vip_sso_idp_save';
 const REMOVE_ACTION = 'vip_sso_idp_remove';
 const PREFIX        = 'vip_sso_idp_';
 
-/** The one-use certificate warning kept for the saving administrator (site transient, per user), and how long. */
+/**
+ * The one-use result flash kept for the saving administrator (site transient, per user), and how long: the
+ * result, its reason and any warnings, for one site. The screen shows a notice only against it, never on a
+ * query argument alone.
+ */
 const WARN_TRANSIENT = 'vip_sso_idp_warn_';
 const WARN_SECONDS   = 300;
 
@@ -132,25 +136,45 @@ function handle_save() {
 		'vip_sso_idp_result' => $result['ok'] ? 'saved' : 'refused',
 		'vip_sso_idp_reason' => $result['reason'],
 		'vip_sso_idp_key'    => $result['key'],
-		// Warn-only (plan D8): a saved role map that grants Super Admin gets a notice, nothing is refused.
-		'vip_sso_idp_notice' => $result['ok'] && role_map_names_superadmin( (string) ( $post[ PREFIX . 'role_map' ] ?? '' ) ) ? 'superadmin' : '',
 	);
 
+	// Warn-only (plan D8): a saved role map that grants Super Admin gets a notice, nothing is refused.
 	// Warn-only too: an elliptic curve certificate passes the key floor but cannot verify a sign-in.
 	// Kept for this administrator and this site and shown once, never read from the address.
-	if ( 'ec' === ( $result['warn'] ?? '' ) ) {
-		set_site_transient(
-			WARN_TRANSIENT . (int) get_current_user_id(),
-			array(
-				'warn' => 'ec',
-				'site' => (int) get_current_blog_id(),
-			),
-			WARN_SECONDS
-		);
+	$warns = array();
+
+	if ( $result['ok'] && role_map_names_superadmin( (string) ( $post[ PREFIX . 'role_map' ] ?? '' ) ) ) {
+		$warns[] = 'superadmin';
 	}
+
+	if ( 'ec' === ( $result['warn'] ?? '' ) ) {
+		$warns[] = 'ec';
+	}
+
+	keep_flash( $args['vip_sso_idp_result'], $result['reason'], $warns );
 
 	wp_safe_redirect( page_url( array_filter( $args ) ) );
 	exit;
+}
+
+/**
+ * Keep the one-use result flash for this administrator and this site.
+ *
+ * @param string   $result `saved`, `removed` or `refused`.
+ * @param string   $reason Reason code, '' when none.
+ * @param string[] $warns  Warnings earned by the save: `superadmin`, `ec`.
+ */
+function keep_flash( $result, $reason, array $warns = array() ) {
+	set_site_transient(
+		WARN_TRANSIENT . (int) get_current_user_id(),
+		array(
+			'result' => (string) $result,
+			'reason' => (string) $reason,
+			'warns'  => array_values( $warns ),
+			'site'   => (int) get_current_blog_id(),
+		),
+		WARN_SECONDS
+	);
 }
 
 /**
@@ -197,6 +221,8 @@ function handle_remove() {
 		'vip_sso_idp_result' => $result['ok'] ? 'removed' : 'refused',
 		'vip_sso_idp_reason' => $result['reason'],
 	);
+
+	keep_flash( $args['vip_sso_idp_result'], $result['reason'] );
 
 	wp_safe_redirect( page_url( array_filter( $args ) ) );
 	exit;
@@ -720,21 +746,25 @@ function render() {
 	$stash  = is_array( $stash ) ? $stash : array();
 	$remove = query_arg( 'remove' );
 
-	$warn = get_site_transient( WARN_TRANSIENT . (int) get_current_user_id() );
-	$warn = is_array( $warn ) && (int) ( $warn['site'] ?? 0 ) === (int) get_current_blog_id() ? (string) ( $warn['warn'] ?? '' ) : '';
+	$flash = get_site_transient( WARN_TRANSIENT . (int) get_current_user_id() );
+	$flash = is_array( $flash ) && (int) ( $flash['site'] ?? 0 ) === (int) get_current_blog_id() ? $flash : array();
 
 	delete_site_transient( 'vip_sso_idp_form_' . (int) get_current_user_id() );
 
-	// Taken here, on the site it was made for, whatever the address says; shown only after a save.
-	if ( '' !== $warn ) {
+	// Taken here, on the site it was made for, whatever the address says; it shows only when the address
+	// names the result it was made for, so the address alone shows no notice.
+	if ( array() !== $flash ) {
 		delete_site_transient( WARN_TRANSIENT . (int) get_current_user_id() );
 	}
 
-	$warn = 'saved' === $result ? $warn : '';
+	$earned = '' !== $result && (string) ( $flash['result'] ?? '' ) === $result;
+	$warns  = $earned && 'saved' === $result && is_array( $flash['warns'] ?? null ) ? array_map( 'strval', $flash['warns'] ) : array();
 
 	echo '<div class="wrap"><h1>' . esc_html__( 'SSO identity providers', 'vip-sso' ) . '</h1>';
 
-	render_notice( $result, query_arg( 'vip_sso_idp_reason' ), $stash, $warn );
+	if ( $earned ) {
+		render_notice( $result, (string) ( $flash['reason'] ?? '' ), $stash, $warns );
+	}
 
 	echo '<p>' . esc_html__( 'The primary identity provider is configured in the VIP SSO settings and stays as it is. Add more identity providers here when different people sign in through different providers. Each one needs its own email domains, so one provider can never sign in another provider\'s accounts.', 'vip-sso' ) . '</p>';
 
@@ -785,16 +815,16 @@ function role_map_help() {
  * @param string $result `saved`, `removed` or `refused`.
  * @param string $reason Reason code.
  * @param array  $stash  What the refused save kept.
- * @param string $warn   `ec` when this administrator's save on this site kept an elliptic curve certificate, else ''.
+ * @param array  $warns  Warnings this administrator's save on this site earned: `superadmin`, `ec`.
  */
-function render_notice( $result, $reason, array $stash, $warn = '' ) {
+function render_notice( $result, $reason, array $stash, array $warns = array() ) {
 	if ( 'saved' === $result || 'removed' === $result ) {
 		printf(
 			'<div class="notice notice-success is-dismissible" role="status"><p>%s</p></div>',
 			esc_html( 'saved' === $result ? __( 'Identity provider saved.', 'vip-sso' ) : __( 'Identity provider removed.', 'vip-sso' ) )
 		);
 
-		if ( 'saved' === $result && 'superadmin' === query_arg( 'vip_sso_idp_notice' ) ) {
+		if ( 'saved' === $result && in_array( 'superadmin', $warns, true ) ) {
 			printf(
 				'<div class="notice notice-warning" role="status"><p><strong>%1$s</strong> %2$s</p></div>',
 				esc_html__( 'Warning:', 'vip-sso' ),
@@ -802,7 +832,7 @@ function render_notice( $result, $reason, array $stash, $warn = '' ) {
 			);
 		}
 
-		if ( 'saved' === $result && 'ec' === $warn ) {
+		if ( 'saved' === $result && in_array( 'ec', $warns, true ) ) {
 			printf(
 				'<div class="notice notice-warning" role="status"><p><strong>%1$s</strong> %2$s</p></div>',
 				esc_html__( 'Warning:', 'vip-sso' ),
