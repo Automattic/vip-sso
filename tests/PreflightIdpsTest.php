@@ -414,7 +414,39 @@ class PreflightIdpsTest extends TestCase {
 
 		$this->assertCount( 1, $statements, 'one statement, not one per account or per IdP' );
 		$this->assertStringContainsString( 'FORCE INDEX (meta_key)', $statements[0] );
-		$this->assertStringEndsWith( ' = 0 LIMIT ' . \WPVIP\SSO\Preflight\STALE_BINDING_CAP, $statements[0] );
+		$this->assertStringEndsWith( ' ORDER BY umeta_id LIMIT ' . \WPVIP\SSO\Preflight\STALE_BINDING_SCAN . ' ) AS t', $statements[0], 'the rows examined are bounded inside the derived table, not only the rows returned' );
+		$this->assertSame( 2, $check['detail']['stale_bindings_scanned'] );
+		$this->assertArrayNotHasKey( 'stale_bindings_truncated', $check['detail'] );
+	}
+
+	public function test_the_sql_bounds_the_rows_examined_with_an_inner_limit(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+		$this->bind_to( 11, self::PRIMARY_ENTITY );
+		$GLOBALS['wpdb']->queries = array();
+
+		run();
+
+		$statements = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'INSTR(' ) ) );
+
+		$this->assertCount( 1, $statements );
+		$this->assertMatchesRegularExpression( '/FROM \( SELECT meta_value FROM `wp_usermeta` FORCE INDEX \(meta_key\) WHERE meta_key = \'[^\']+\' ORDER BY umeta_id LIMIT 5000 \) AS t$/', $statements[0] );
+		$this->assertSame( 5000, \WPVIP\SSO\Preflight\STALE_BINDING_SCAN );
+	}
+
+	public function test_the_truncated_flag_is_set_when_the_scan_limit_is_reached_and_a_clean_scan_makes_no_all_clear_claim(): void {
+		$this->store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+
+		for ( $i = 1; $i <= \WPVIP\SSO\Preflight\STALE_BINDING_SCAN; $i++ ) {
+			$this->bind_to( $i, self::PRIMARY_ENTITY );
+		}
+
+		$check = $this->check( run(), 'idps' );
+
+		$this->assertSame( 'pass', $check['status'], 'nothing found: no warn' );
+		$this->assertTrue( $check['detail']['stale_bindings_truncated'] );
+		$this->assertSame( \WPVIP\SSO\Preflight\STALE_BINDING_SCAN, $check['detail']['stale_bindings_scanned'] );
+		$this->assertStringContainsString( 'The first 5000 identity bindings were checked', $check['message'] );
+		$this->assertStringNotContainsString( 'bound under an entity ID', $check['message'] );
 	}
 
 	public function test_stale_bindings_are_counted_up_to_the_cap(): void {

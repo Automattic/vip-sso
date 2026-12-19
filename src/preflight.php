@@ -3897,8 +3897,11 @@ function loaded_additional_idps() {
 	return array_diff_key( idps_all(), array( PRIMARY_IDP => true ) );
 }
 
-/** The most accounts the stale-binding count reads; a larger answer is shown as "N or more" (PA-vip-sso-225). */
+/** The most accounts the stale-binding warning counts; a larger answer is shown as "N or more" (PA-vip-sso-225). */
 const STALE_BINDING_CAP = 25;
+
+/** The most binding rows the stale-binding read examines, so its cost does not grow with the number of bound accounts. */
+const STALE_BINDING_SCAN = 5000;
 
 /**
  * Accounts bound under an entity ID that is neither the primary's now, nor any
@@ -3911,7 +3914,7 @@ const STALE_BINDING_CAP = 25;
  * own primary and the bindings are network-wide), a primary whose entity ID is
  * not known here (a metadata filter supplies it), or a failed read.
  *
- * @return int|null Accounts found, at most STALE_BINDING_CAP.
+ * @return array{found: int, scanned: int, truncated: bool}|null As Store\meta_values_outside().
  */
 function stale_primary_bindings() {
 	if ( per_site_mode() ) {
@@ -3930,7 +3933,7 @@ function stale_primary_bindings() {
 		return null;
 	}
 
-	return meta_values_outside( NAME_ID_IDP_META_KEY, array_values( array_filter( $known, 'strlen' ) ), STALE_BINDING_CAP );
+	return meta_values_outside( NAME_ID_IDP_META_KEY, array_values( array_filter( $known, 'strlen' ) ), STALE_BINDING_SCAN );
 }
 
 /**
@@ -4001,30 +4004,39 @@ function check_idps() {
 			$warns[] = sprintf( 'VIP_SAML_REJECT_UNSOLICITED is off and %d identity providers are loaded (the primary and %d additional), so any of them can post a response to a sign-in this site never started, and the site accepts it. Turn VIP_SAML_REJECT_UNSOLICITED on, unless a site depends on sign-in that starts at an identity provider.', count( $loaded ) + 1, count( $loaded ) );
 		}
 
-		$locked_out = stale_primary_bindings();
+		$stale = stale_primary_bindings();
+		$found = null === $stale ? 0 : min( $stale['found'], STALE_BINDING_CAP );
 
-		if ( null !== $locked_out && $locked_out > 0 ) {
+		if ( $found > 0 ) {
 			$warns[] = sprintf(
 				'%s account(s) are bound under an entity ID that is not the primary identity provider\'s now and that no loaded identity provider has, so they cannot sign in with SSO while an additional identity provider is loaded (binding is scoped to the identity provider it was made under). Move each one: wp vip-sso bind <user> --replace --next-sign-in.',
-				$locked_out >= STALE_BINDING_CAP ? STALE_BINDING_CAP . ' or more' : (string) $locked_out
+				$found >= STALE_BINDING_CAP ? STALE_BINDING_CAP . ' or more' : (string) $found
 			);
 		}
 	}
 
-	$detail = array(
+	$detail  = array(
 		'source'   => idps_source(),
 		'loaded'   => array_keys( $loaded ),
 		'disabled' => $disabled,
 		'rejected' => $rejected,
 	);
+	$summary = sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) );
 
-	return resolve(
-		'idps',
-		$fails,
-		$warns,
-		sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) ),
-		$detail
-	);
+	if ( isset( $stale ) && null !== $stale ) {
+		$detail['stale_bindings_scanned'] = $stale['scanned'];
+
+		if ( $stale['truncated'] ) {
+			$detail['stale_bindings_truncated'] = true;
+
+			// No all-clear: only the first rows were looked at.
+			if ( 0 === $stale['found'] ) {
+				$summary .= sprintf( ' The first %d identity bindings were checked for an entity ID that no identity provider has; there are more, so the rest were not checked.', STALE_BINDING_SCAN );
+			}
+		}
+	}
+
+	return resolve( 'idps', $fails, $warns, $summary, $detail );
 }
 
 /**

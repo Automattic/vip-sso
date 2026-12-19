@@ -113,8 +113,8 @@ const REPLAY_STORE_QUERIES = 1;
 // may add to a single site, with no additional IdP stored or with the maximum; the multi-IdP test below pins it.
 // On a network the list is primed with the other network options, so the multisite budget does not move.
 const IDPS_LIST_QUERIES = 1;
-// (0.18.1, PA-vip-sso-225): with an additional IdP loaded, the idps check makes one capped, indexed read of the
-// bound-IdP meta key (accounts bound under an entity ID nothing has). It runs only when an additional IdP is loaded and
+// (0.18.1, PA-vip-sso-225): with an additional IdP loaded, the idps check makes one bounded read (at most 5000 rows of the
+// bound-IdP meta key) (accounts bound under an entity ID nothing has). It runs only when an additional IdP is loaded and
 // not with per-site configs, so a site with none, and every budget scenario that loads none, sees no new query.
 const IDPS_STALE_BINDING_QUERIES = 1;
 const SINGLE_SITE_TOTAL_QUERIES = 20 + 4 + REPLAY_STORE_QUERIES + IDPS_LIST_QUERIES;
@@ -132,7 +132,7 @@ const BINDING_QUERY = new RegExp( [
 	'\\bCOUNT\\(\\*\\) FROM \\S*blogs\\b',
 	'\\bFROM \\S*users\\s+WHERE 1=1 AND user_login IN \\(',
 	// PA-vip-sso-225: the idps check's capped stale-binding read, only with an additional IdP loaded.
-	'^SELECT user_id FROM \\S+ FORCE INDEX \\(meta_key\\) WHERE meta_key = \\S+ AND INSTR\\(',
+	'^SELECT COUNT\\(\\*\\) AS scanned, COALESCE\\( SUM\\( INSTR\\(',
 ].join( '|' ) );
 const otherUserTableQueries = ( m ) => m.user_or_site_table_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) );
 
