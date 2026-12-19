@@ -340,4 +340,25 @@ class TwoFactorOperatorSurfaceTest extends TestCase {
 	public function test_the_recovery_helper_the_save_warning_uses_always_names_the_kill_switch(): void {
 		$this->assertStringContainsString( 'WPVIP_SSO_KILL_SWITCH', two_factor_recovery_text() );
 	}
+
+	public function test_the_recovery_text_names_an_invalid_value_and_the_default_it_falls_back_to(): void {
+		foreach ( [ 'ture', 'maybe', '2' ] as $raw ) {
+			putenv( 'VIP_SAML_REQUIRE_2FA=' . $raw );
+
+			$text = two_factor_recovery_text();
+
+			$this->assertStringContainsString( 'correct or remove the invalid value in VIP_SAML_REQUIRE_2FA', $text, $raw );
+			$this->assertStringContainsString( 'it is not a recognized on or off value, so it is ignored', $text, $raw );
+			$this->assertStringContainsString( 'whose default is off', $text, $raw );
+			$this->assertStringContainsString( 'WPVIP_SSO_KILL_SWITCH', $text, 'the kill switch always works' );
+			$this->assertStringNotContainsString( 'cannot override it', $text, $raw );
+		}
+	}
+
+	public function test_the_recovery_text_for_a_valid_value_is_unchanged(): void {
+		putenv( 'VIP_SAML_REQUIRE_2FA=true' );
+
+		$this->assertStringNotContainsString( 'invalid value', two_factor_recovery_text() );
+		$this->assertStringStartsWith( 'set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard', two_factor_recovery_text() );
+	}
 }

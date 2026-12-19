@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A right code right after a wrong one no longer spends an attempt.** While Two Factor is holding a user back after a wrong code, the challenge and the confirm screen check nothing, spend no attempt, keep the sign-in open and say how many seconds to wait (rounded up, from Two Factor's own delay).
+- **"Setup allowed" shows only after a real grant.** The notice is a one-use flash stored for the person who granted the pass (five minutes at most); `?vip_sso_2fa_setup=granted` alone shows nothing.
+- **The setup session notice promises no duration when the session cannot be read.** It says the session "ends soon" instead of "about 1 minute".
+- **The recovery text names an invalid `require_2fa` value.** It says the value is not a recognized on or off value, is ignored, and that the site falls back to the Settings screen option, whose default is off.
+- **One refusal text for every two-factor refusal.** It no longer says whether the account has a factor (RT-P-06). The audit reason is unchanged.
+
 ## 0.18.0 - 2026-12-17
 
 VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. Two-factor authentication after SSO shipped in 0.17.0, below. Read [Use more than one identity provider](docs/guides/multiple-idps.md).

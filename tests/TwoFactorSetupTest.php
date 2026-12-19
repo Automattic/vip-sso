@@ -1459,6 +1459,91 @@ class TwoFactorSetupTest extends TestCase {
 		$this->assertSame( 'refused', run_pass_operation( self::USER, 'grant' ), 'not signed in' );
 	}
 
+	// --- PA-vip-sso-222: notices, flash and wording ---------------------------------
+
+	private function notice( callable $show ): string {
+		ob_start();
+		$show();
+
+		return (string) ob_get_clean();
+	}
+
+	public function test_the_setup_allowed_notice_needs_a_real_grant_and_shows_once(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$_GET['vip_sso_2fa_setup'] = 'granted';
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a query argument alone shows nothing' );
+
+		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
+
+		$first = $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' );
+
+		$this->assertStringContainsString( 'Setup allowed.', $first, 'after a real grant' );
+		$this->assertStringContainsString( 'notice-success', $first );
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'one use: a reload shows nothing' );
+	}
+
+	public function test_the_setup_allowed_flash_belongs_to_the_person_who_granted_and_lapses(): void {
+		$this->turn_on();
+		$this->user( self::USER, [] );
+		$this->user( self::ADMIN, [ self::TOTP ] );
+		$this->user( 31, [ self::TOTP ] );
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		$this->assertSame( 'granted', run_pass_operation( self::USER, 'grant' ) );
+
+		$_GET['vip_sso_2fa_setup'] = 'granted';
+		$this->sign_in_as( 31, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'another administrator never sees it' );
+
+		$this->sign_in_as( self::ADMIN, [ 'vip_saml' => true, 'vip_saml_2fa' => time() ] );
+		update_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', [ 'user' => self::USER, 'at' => time() - 3600 ] );
+
+		$this->assertSame( '', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ), 'a stale flash shows nothing' );
+		$this->assertSame( '', (string) get_user_meta( self::ADMIN, '_vip_sso_2fa_setup_flash', true ), 'and is gone' );
+	}
+
+	public function test_the_other_pass_results_still_show_without_a_flash(): void {
+		$_GET['vip_sso_2fa_setup'] = 'revoked';
+
+		$this->assertStringContainsString( 'Setup pass revoked.', $this->notice( '\WPVIP\SSO\TwoFactorSetup\pass_result_notice' ) );
+	}
+
+	public function test_the_setup_session_notice_promises_no_duration_on_the_fail_closed_path(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session();
+		unset( $GLOBALS['vip_sso_cookie_tokens'] );
+
+		$this->assertTrue( is_setup_session(), 'no validated token and a live setup session: restricted (fail closed)' );
+
+		$html = $this->notice( '\WPVIP\SSO\TwoFactorSetup\setup_session_notice' );
+
+		$this->assertStringContainsString( 'This session only lets you change your own two-factor settings and ends soon.', $html );
+		$this->assertStringNotContainsString( 'about', $html );
+		$this->assertStringNotContainsString( 'minute', $html );
+	}
+
+	public function test_the_setup_session_notice_names_the_minutes_when_the_session_is_known(): void {
+		$this->user( self::USER, [], false );
+		$this->setup_session( self::USER, time() + 300 );
+
+		$this->assertStringContainsString( 'ends in about 5 minutes.', $this->notice( '\WPVIP\SSO\TwoFactorSetup\setup_session_notice' ) );
+	}
+
+	public function test_the_refusal_text_is_one_sentence_for_every_reason(): void {
+		$unenrolled  = \WPVIP\SSO\TwoFactor\refusal_message( 'unenrolled' );
+		$unavailable = \WPVIP\SSO\TwoFactor\refusal_message( 'unavailable' );
+
+		$this->assertSame( $unenrolled, $unavailable, 'the text does not say whether the account has a factor' );
+		$this->assertSame( 'Two-factor authentication is required on this site and this sign-in could not be completed. Contact the site administrator.', $unenrolled );
+		$this->assertStringNotContainsString( 'account', $unenrolled );
+		$this->assertStringNotContainsString( 'none set up', $unenrolled );
+	}
+
 	// --- WP-CLI: wp vip-sso two-factor ------------------------------------------
 
 	/** @return array{out: array, error: ?string} */

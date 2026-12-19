@@ -741,6 +741,34 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertCount( 1, array_filter( $GLOBALS['__two_factor']['processed'], fn( $p ) => true === $p[2] ), 'one judged attempt' );
 	}
 
+	public function test_a_rate_limited_confirm_judges_nothing_spends_no_attempt_and_then_passes(): void {
+		$this->enable_on_weak_sibling( [ self::TOTP ] );
+		$this->strict( 3 );
+		$token                                     = $this->pass_setup_session( 3 );
+		$GLOBALS['__two_factor']['rate_limited'][] = self::USER;
+		$GLOBALS['__two_factor']['delay']          = 4;
+
+		for ( $i = 1; $i <= \WPVIP\SSO\TwoFactor\MAX_ATTEMPTS + 2; $i++ ) {
+			$this->assertSame( 'wait', $this->confirm( $token, self::TOTP, '424242' ), 'limited request ' . $i . ' is never judged and never ends it' );
+		}
+
+		$this->assertSame( [], array_filter( $GLOBALS['__two_factor']['processed'], fn( $p ) => true === $p[2] ), 'no code was judged' );
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+
+		$_GET['vip_sso_2fa_confirm'] = 'wait';
+		ob_start();
+		\WPVIP\SSO\TwoFactorSetup\confirm_result_notice();
+		$html = (string) ob_get_clean();
+		$_GET = [];
+
+		$this->assertStringContainsString( 'Your code was not checked.', $html );
+		$this->assertStringContainsString( 'Wait 4 seconds, then enter a code again.', $html );
+
+		$GLOBALS['__two_factor']['rate_limited'] = [];
+
+		$this->assertSame( 'confirmed', $this->confirm( $token, self::TOTP, '424242' ), 'the right code after the wait passes: every attempt was still there' );
+	}
+
 	public function test_the_attempt_cap_ends_confirming_even_for_a_right_code(): void {
 		$this->enable_on_weak_sibling( [ self::TOTP ] );
 		$this->strict( 3 );
