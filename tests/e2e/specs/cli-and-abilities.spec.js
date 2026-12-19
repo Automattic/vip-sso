@@ -142,7 +142,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const CHECK_IDS = [
 		'kill_switch', 'config', 'config_sources', 'idp_certificate', 'idp_endpoints', 'sp_endpoints',
 		'sp_keypair', 'signature_policy', 'crypto_posture', 'role_map', 'force_sso', 'jetpack_sso', 'jetpack_connection', 'vip_support', 'two_factor',
-		'dashboard_sync_removed', 'identity_binding', 'replay_store', 'back_channel_logout',
+		'idps', 'idp_credentials', 'idp_roles', 'dashboard_sync_removed', 'identity_binding', 'replay_store', 'back_channel_logout',
 	];
 
 	/** The JSON report: the one output line that is a JSON object. */
@@ -227,6 +227,8 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	const BINDING_QUERIES = 4;
 	// (0.11.0): replay_store runs one query, Store\status(). Verify reports the measured value.
 	const REPLAY_STORE_QUERIES = 1;
+	// (0.18.0): the additional identity provider list is one option read on a cold single site.
+	const IDPS_LIST_QUERIES = 1;
 	// Kept in step with acceptance-pa-003-preflight.spec.js (verify 0.12.1 r3
 	// V3-01): besides the single-site role query and the usermeta chunk, the
 	// network-wide count runs the store's exact-key statement
@@ -245,7 +247,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	test( 'stays inside the query and time budget and never queries users or sites, except the identity_binding check', () => {
 		const out = wp( 'cli', `eval 'define( "SAVEQUERIES", true ); global $wpdb; $n = count( (array) $wpdb->queries ); $t = microtime( true ); WPVIP\\SSO\\Preflight\\run(); $q = array_slice( (array) $wpdb->queries, $n ); echo wp_json_encode( [ "queries" => count( $q ), "seconds" => microtime( true ) - $t, "user_or_site_queries" => array_values( array_filter( array_column( $q, 0 ), function ( $sql ) { return preg_match( "/(users|usermeta|blogs|site)\\b/", $sql ); } ) ) ] );'` );
 		const m = report( out );
-		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES + REPLAY_STORE_QUERIES );
+		expect( m.queries ).toBeLessThanOrEqual( 20 + BINDING_QUERIES + REPLAY_STORE_QUERIES + IDPS_LIST_QUERIES );
 		expect( m.seconds ).toBeLessThan( 2 );
 		expect( m.user_or_site_queries.filter( ( sql ) => ! BINDING_QUERY.test( sql ) ), 'user or site queries other than the identity_binding check' ).toEqual( [] );
 		expect( m.user_or_site_queries.length, 'identity_binding user queries' ).toBeLessThanOrEqual( BINDING_QUERIES );
@@ -289,7 +291,7 @@ test.describe( 'Diagnostics: wp vip-sso preflight', () => {
 	 * single-site allowance. The extra FOUND_ROWS() is not chased in 0.9.1.
 	 */
 	const MULTISITE_MAIN_SWITCH_EVENTS = 20;
-	const MULTISITE_MAIN_QUERIES = 21 + REPLAY_STORE_QUERIES; // + replay_store's Store\status() query.
+	const MULTISITE_MAIN_QUERIES = 22 + REPLAY_STORE_QUERIES; // + replay_store's Store\status() query; 0.18.0: + 1, the bound-IdP registry read (red team PR-01).
 	// (0.14.0, plan D7): 5 + 1, the main site's own Store\role_holders() statement (28 queries at the P1 cell, 27 before). Verify reports the measured value.
 	const MULTISITE_BINDING_QUERIES = 6;
 

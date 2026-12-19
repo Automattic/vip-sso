@@ -4,7 +4,8 @@
  * `client-mu-plugins` copy is never "deleted", so nothing runs there).
  *
  * Drops the replay and NameID claim tables and the schema marker, the managed
- * SP encryption keypair, and the
+ * SP encryption keypair, the additional identity provider list (src/idps.php,
+ * the only file that names its option), and the
  * stored data of the removed VIP Dashboard sync, and clears the plugin's
  * cron events, the cached administrator count and the census on every site of a network. The plugin
  * is gone, so there is nothing left for the claims to protect. The table
@@ -31,6 +32,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 $vip_sso_files = array(
 	__DIR__ . '/src/store.php'          => __NAMESPACE__ . '\\Store\\uninstall',
 	__DIR__ . '/src/legacy-cleanup.php' => __NAMESPACE__ . '\\LegacyCleanup\\remove_dashboard_sync_data',
+	__DIR__ . '/src/idps.php'           => __NAMESPACE__ . '\\Idps\\delete_everywhere',
 );
 
 foreach ( $vip_sso_files as $vip_sso_file => $vip_sso_function ) {
@@ -49,6 +51,7 @@ foreach ( $vip_sso_files as $vip_sso_file => $vip_sso_function ) {
 
 require_once __DIR__ . '/src/store.php';
 require_once __DIR__ . '/src/legacy-cleanup.php';
+require_once __DIR__ . '/src/idps.php';
 
 /**
  * Every cron hook the plugin schedules, by name: the files that define the
@@ -102,6 +105,22 @@ const UNINSTALL_REWRITE_HEALED_OPTION = 'vip_sso_rewrite_healed';
  */
 const UNINSTALL_MAIN_DEFAULT_ROLE_OPTION = 'vip_sso_main_default_role';
 
+/**
+ * The user meta keys of the opt-in two-factor step (0.17.0): the pending
+ * challenge record and the single-use setup pass. Written by
+ * src/two-factor.php and src/two-factor-setup.php, which cannot be loaded
+ * here on their own; tests/UninstallTest.php fails when the names differ.
+ * User meta is one table for a whole network, so one call covers every site.
+ */
+const UNINSTALL_USER_META_KEYS = array( '_vip_sso_2fa_challenge', '_vip_sso_2fa_setup_pass', '_vip_sso_2fa_trust' );
+
+/**
+ * The per-site option holding the time a site first required two-factor
+ * (TwoFactor\REQUIRED_SINCE_OPTION), deleted on every site.
+ * tests/UninstallTest.php fails when the names differ.
+ */
+const UNINSTALL_REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
+
 /** Sites per query, and the most queries, while clearing cron events on a network. */
 const UNINSTALL_SITES_PAGE      = 200;
 const UNINSTALL_SITES_MAX_PAGES = 50;
@@ -113,6 +132,16 @@ const UNINSTALL_SITES_MAX_PAGES = 50;
 function uninstall_clear_cron_events() {
 	foreach ( UNINSTALL_CRON_HOOKS as $hook ) {
 		wp_unschedule_hook( $hook );
+	}
+}
+
+/**
+ * Remove the two-factor step's user meta for every user: no meta_query, one
+ * delete per key (the whole key, whatever the value).
+ */
+function uninstall_delete_two_factor_user_meta() {
+	foreach ( UNINSTALL_USER_META_KEYS as $key ) {
+		delete_metadata( 'user', 0, $key, '', true );
 	}
 }
 
@@ -136,6 +165,9 @@ function uninstall_delete_census_transient() {
 
 		// The managed SP keypair of a network in network mode.
 		Store\sp_keypair_delete_everywhere( true );
+
+		// The additional identity providers of a network in network mode.
+		Idps\delete_everywhere( true );
 	}
 }
 
@@ -153,9 +185,13 @@ function uninstall_delete_site_census() {
 
 	delete_option( UNINSTALL_ATTRIBUTES_MATCHED_OPTION );
 	delete_option( UNINSTALL_REWRITE_HEALED_OPTION );
+	delete_option( UNINSTALL_REQUIRED_SINCE_OPTION );
 
 	// The managed SP keypair of this site (per-site mode and single sites).
 	Store\sp_keypair_delete_everywhere();
+
+	// The additional identity providers of this site (per-site mode and single sites).
+	Idps\delete_everywhere();
 }
 
 Store\uninstall();
@@ -183,6 +219,7 @@ if ( $vip_sso_switched ) {
 // an event there finds no callback when it runs, which does nothing.
 uninstall_clear_cron_events();
 uninstall_delete_census_transient();
+uninstall_delete_two_factor_user_meta();
 
 if ( is_multisite() ) {
 	$vip_sso_this_site = (int) get_current_blog_id();

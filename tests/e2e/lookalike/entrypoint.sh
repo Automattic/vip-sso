@@ -7,7 +7,7 @@
 # the hosted IdP from the Host header.
 set -eu
 CERT=/var/simplesaml/cert
-for idp in entra adfs google auth0; do
+for idp in entra adfs google auth0 spoof; do
 	if [ ! -f "$CERT/$idp.key" ]; then
 		openssl req -x509 -newkey rsa:2048 -keyout "$CERT/$idp.key" -out "$CERT/$idp.crt" \
 			-days 2 -nodes -subj "/CN=lookalike-$idp" >/dev/null 2>&1

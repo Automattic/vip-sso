@@ -47,6 +47,12 @@ If the user is already signed in to the organization's identity provider in the 
 
 *Example screenshot of the example identity provider sign-in page that opens in place of the WordPress login form when SSO is required.*
 
+## Sign in when the site has more than one identity provider
+
+Since 0.18.0, a site can accept accounts from more than one organization. The login screen then shows one button for each, such as **Sign in with Example Partners**, and a visit to the site's `/sso/login/` path shows a page, **Choose how to sign in**, with one link for each. Select the one for the organization that manages your account, which is usually the one that matches your email address. If a site has a link that goes straight to your organization, use that link.
+
+If you choose the wrong one, you can still sign in at the organization's page, but VIP SSO refuses the sign-in afterward because your email address does not belong to it. Go back and choose the other one. Read more in [Troubleshoot SSO sign-in](troubleshoot-sign-in.md).
+
 ## If you start a sign-in twice
 
 Select the SSO button once and finish the sign-in in that tab. On a site that accepts only responses to sign-ins it started (`VIP_SAML_REJECT_UNSOLICITED`), a second click, or a second tab, starts a new sign-in (since 0.15.0), and only the newer one can finish: if the first tab shows an error, start again there. A site's administrator can turn on sending the same request again within 3 minutes of the first, which most identity providers accept but one with a replay cache refuses with an error: close that tab and finish in the first one. If a site shows "Sign-in is busy", it is receiving a very large number of sign-ins at the moment: wait a minute, then select **Try signing in again**. Read more in [Troubleshoot SSO sign-in](troubleshoot-sign-in.md#sign-in-is-busy).

@@ -1445,7 +1445,8 @@ class IdentityBindingTest extends TestCase {
 		// The covering floor runs first at 2, then the binding.
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\require_covering_signature', 'WPVIP\\SSO\\Security\\require_assertion_binding' ], $registered[2] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\claim_sign_in_answer' ], $registered[3] );
-		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] );
+		// With several identity providers the asserted address must also be in the verifying IdP's domains, right after.
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike', 'WPVIP\\SSO\\Identity\\refuse_email_outside_idp' ], $registered[7] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding_early' ], $registered[8] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\recheck_swapped_account' ], $registered[18] );
 		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\enforce_binding' ], $registered[19] );

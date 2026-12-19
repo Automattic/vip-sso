@@ -104,3 +104,7 @@ image changed), `enable.saml20-idp` must be set, a hosted IdP's entity ID is its
 `entityid` option), the NameID generator's option is `identifyingAttribute`, and the plugin applies a
 default role only with role management on. The AD FS lowercase percent-encoding cases passed: the
 plugin accepts them. Still unverified against the real vendors: see the table above.
+
+## The `spoof` IdP (0.18.0)
+
+A fifth hosted IdP on `spoof.localhost`, not a vendor look-alike: its entity ID is Keycloak realm `vip-e2e`'s (`http://localhost:8091/realms/vip-e2e`) and its signing key is its own (generated at start like the others). Its one relying party is the multi-IdP instance (8107) and its one user, `spoof-user`, asserts an existing account's address and the administrator group. `multi-idp-wrong-issuer.spec.js` redirects the site's own AuthnRequest to it in the browser and expects the response refused at the signature.

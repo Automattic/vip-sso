@@ -185,7 +185,7 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertCount( 2, $abilities, 'exactly two abilities, no mutating one' );
 		$status = $abilities['vip-sso/status'];
 		$this->assertSame( 'SAML SSO status', $status['label'] );
-		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'sp_key_source', 'sp_key_expires', 'identity_binding' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus sp_key_source and sp_key_expires and identity_binding' );
+		$this->assertSame( [ 'configured', 'valid', 'forced', 'kill_switch', 'idp_entity_id', 'sp_entity_id', 'acs_url', 'metadata_url', 'error', 'sp_key_source', 'sp_key_expires', 'identity_binding', 'require_2fa', 'two_factor_scope', 'two_factor_unenrolled', 'two_factor_available', 'idps', 'idps_rejected' ], array_keys( $status['output_schema']['properties'] ), 'vip-sso/status output schema: the 7e05ba2 keys plus sp_key_source, sp_key_expires, identity_binding, the four two-factor keys and the two identity provider keys' );
 		$this->assertTrue( $status['meta']['show_in_rest'] );
 	}
 
@@ -451,6 +451,24 @@ class PA011PreflightAbilityTest extends TestCase {
 		$this->assertSame( '', $status['sp_key_expires'] );
 		unset( $status['sp_key_source'], $status['sp_key_expires'] );
 
+		// Added the opt-in two-factor step's four read-only keys (0.17.0):
+		// off by default. Assert the defaults, then hold the rest to the
+		// 7e05ba2 bytes. tests/DiagnosticsAbilitiesTest.php covers them.
+		$this->assertFalse( $status['require_2fa'] );
+		$this->assertSame( 'all', $status['two_factor_scope'] );
+		$this->assertSame( 'refuse', $status['two_factor_unenrolled'] );
+		$this->assertIsBool( $status['two_factor_available'] );
+		unset( $status['require_2fa'], $status['two_factor_scope'], $status['two_factor_unenrolled'], $status['two_factor_available'] );
+
+		// Added the multi-IdP keys (0.18.0): the primary alone is listed and
+		// no additional entry is rejected on any fixture. Hold the rest to the
+		// 7e05ba2 bytes. tests/DiagnosticsAbilitiesTest.php covers them.
+		$this->assertIsArray( $status['idps'] );
+		$this->assertSame( 'primary', $status['idps'][0]['key'] );
+		$this->assertCount( 1, $status['idps'] );
+		$this->assertSame( 0, $status['idps_rejected'] );
+		unset( $status['idps'], $status['idps_rejected'] );
+
 		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form, then hold the rest to the
 		// 7e05ba2 bytes with the form that commit printed in this one key.
@@ -524,6 +542,35 @@ class PA011PreflightAbilityTest extends TestCase {
 		}
 
 		$this->assertTrue( $sp_key, 'status prints the sp_key_source row' );
+
+		// 0.17.0 added the four two-factor rows (tests/TwoFactorOperatorSurfaceTest.php
+		// covers their values). No fixture turns the requirement on. The
+		// availability row follows whether the Two Factor stand-in class is loaded
+		// yet (a single file run, a full run), so it is only checked for a value.
+		foreach ( [
+			'require_2fa'           => 'no',
+			'two_factor_scope'      => 'all',
+			'two_factor_unenrolled' => 'refuse',
+			'two_factor_available'  => null,
+		] as $key => $expected ) {
+			$rows = false;
+
+			foreach ( $output as $call => $entry ) {
+				if ( 'format_items' !== $entry[0] ) {
+					continue;
+				}
+
+				$at = array_search( $key, array_column( $entry[2], 'key' ), true );
+
+				if ( false !== $at ) {
+					$rows = true;
+					null === $expected ? $this->assertContains( $entry[2][ $at ]['value'], [ 'yes', 'no' ], $key ) : $this->assertSame( $expected, $entry[2][ $at ]['value'], $key );
+					array_splice( $output[ $call ][2], $at, 1 );
+				}
+			}
+
+			$this->assertTrue( $rows, "status prints the {$key} row" );
+		}
 
 		// Dropped the trailing slash from the ACS URL the env
 		// builder advertises: assert the new form in the acs_url row, then

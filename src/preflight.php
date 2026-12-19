@@ -24,6 +24,8 @@
 namespace WPVIP\SSO\Preflight;
 
 use function WPVIP\SSO\kill_switch_on;
+use function WPVIP\SSO\Users\role_attribute_chosen;
+use function WPVIP\SSO\Users\role_attribute_name;
 use function WPVIP\SSO\Users\role_map_value_kind;
 use function WPVIP\SSO\Users\site_takes_mapped_roles;
 use function WPVIP\SSO\kill_switch_sources;
@@ -48,9 +50,17 @@ use function WPVIP\SSO\Census\is_stale;
 use function WPVIP\SSO\Census\needs_recount;
 use function WPVIP\SSO\Census\snapshot;
 use function WPVIP\SSO\Identity\binding_mode;
-use function WPVIP\SSO\Identity\idp_scoped;
 use function WPVIP\SSO\Identity\is_transient_format;
 use function WPVIP\SSO\Identity\operator_named_certs;
+use function WPVIP\SSO\Identity\loaded_entity_ids;
+use function WPVIP\SSO\Identity\per_site_mode;
+use function WPVIP\SSO\Identity\unloaded_bound_idps;
+use function WPVIP\SSO\Idps\all as idps_all;
+use function WPVIP\SSO\Idps\primary as idps_primary;
+use function WPVIP\SSO\Idps\rejected as idps_rejected;
+use function WPVIP\SSO\Idps\source as idps_source;
+use function WPVIP\SSO\Idps\stored as idps_stored;
+use function WPVIP\SSO\Idps\with_idp;
 use function WPVIP\SSO\Jetpack\refusal_active;
 use function WPVIP\SSO\Security\allows_missing_audience;
 use function WPVIP\SSO\Security\allows_sha1;
@@ -73,6 +83,8 @@ use function WPVIP\SSO\config_value;
 use function WPVIP\SSO\dashboard_env_var;
 use function WPVIP\SSO\env;
 use function WPVIP\SSO\env_bool;
+use function WPVIP\SSO\env_flag;
+use function WPVIP\SSO\parse_flag;
 use function WPVIP\SSO\env_source;
 use function WPVIP\SSO\ignored_boolean_settings;
 use function WPVIP\SSO\env_var_name;
@@ -89,9 +101,13 @@ use const WPVIP\SSO\Identity\LIST_CAP;
 use const WPVIP\SSO\Identity\MAX_EXAMINED;
 use const WPVIP\SSO\Identity\MODE_FIRST_LOGIN;
 use const WPVIP\SSO\Identity\MODE_OFF;
+use const WPVIP\SSO\Idps\OPTION as IDPS_OPTION;
+use const WPVIP\SSO\Idps\PRIMARY as PRIMARY_IDP;
 use const WPVIP\SSO\NEVER_APPLIED_SOURCE_SETTINGS;
 use const WPVIP\SSO\ONE_WAY_SOURCE_SETTINGS;
+use const WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS;
 use const WPVIP\SSO\VERSION;
+use const WPVIP\SSO\OPTION_NAME;
 use const WPVIP\SSO\Users\ATTRIBUTES_MATCHED_OPTION;
 use const WPVIP\SSO\Users\ROLE_MAP_EMPTY;
 use const WPVIP\SSO\Users\ROLE_MAP_FLAT;
@@ -117,6 +133,9 @@ const CHECK_IDS = array(
 	'jetpack_connection',
 	'vip_support',
 	'two_factor',
+	'idps',
+	'idp_credentials',
+	'idp_roles',
 	'dashboard_sync_removed',
 	'identity_binding',
 	'replay_store',
@@ -263,6 +282,9 @@ function run( array $args = array() ) {
 	$checks[] = guarded( 'jetpack_connection', fn() => check_jetpack_connection( $forced ) );
 	$checks[] = guarded( 'vip_support', fn() => check_vip_support() );
 	$checks[] = guarded( 'two_factor', fn() => check_two_factor() );
+	$checks[] = guarded( 'idps', fn() => check_idps() );
+	$checks[] = guarded( 'idp_credentials', fn() => check_idp_credentials( $now, $warn_days ) );
+	$checks[] = guarded( 'idp_roles', fn() => check_idp_roles() );
 	$checks[] = guarded( 'dashboard_sync_removed', fn() => check_dashboard_sync_removed( $forced ) );
 	$census   = isset( $args['census'] ) && 'snapshot' === $args['census'] ? 'snapshot' : 'live';
 	$checks[] = $no_config['identity_binding'] ?? guarded( 'identity_binding', fn() => check_identity_binding( $config, MAX_EXAMINED, $census ) );
@@ -639,7 +661,9 @@ const NETWORK_OPTIONS_READ = array(
 function network_options_to_prime(): array {
 	$store = function_exists( '\\WPVIP\\SSO\\Store\\network_options_to_prime' ) ? store_network_options_to_prime() : array();
 
-	return array_values( array_unique( array_merge( NETWORK_OPTIONS_READ, $store ) ) );
+	// The additional IdP list (the registry names its own option), so the
+	// checks that read it add no query to the run's one priming read.
+	return array_values( array_unique( array_merge( NETWORK_OPTIONS_READ, $store, array( IDPS_OPTION ) ) ) );
 }
 
 /**
@@ -1442,6 +1466,20 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		);
 	}
 
+	// The two-factor choice settings (scope, users without a factor) take a
+	// word, not a boolean: one that is not recognized is ignored and the
+	// settings screen or the default applies. Names only (0.17.0 followup).
+	$ignored_choices = ignored_two_factor_choice_settings();
+
+	if ( $ignored_choices ) {
+		$warns[] = sprintf(
+			'%s %s not a recognized value (use all or admins for VIP_SAML_2FA_SCOPE, refuse or enroll for VIP_SAML_2FA_UNENROLLED) and %s ignored, so the value on the settings screen applies, or the default (all, refuse) if it was never saved, and a config_value_ignored audit line is written.',
+			implode( ', ', $ignored_choices ),
+			1 === count( $ignored_choices ) ? 'is' : 'are',
+			1 === count( $ignored_choices ) ? 'is' : 'are'
+		);
+	}
+
 	// A network moved from WP Simple SAML activated per site keeps its
 	// settings in each site's options, and network mode reads the network's.
 	//Nothing built, nothing supplied in code or a path,
@@ -1470,8 +1508,8 @@ function check_config_sources( $config = array(), ?callable $supplied = null ) {
 		$detail['refused_source'] = $refused;
 	}
 
-	if ( $ignored_booleans ) {
-		$detail['ignored_values'] = $ignored_booleans;
+	if ( $ignored_booleans || $ignored_choices ) {
+		$detail['ignored_values'] = array_merge( $ignored_booleans, $ignored_choices );
 	}
 
 	if ( $legacy ) {
@@ -3515,6 +3553,211 @@ function check_vip_support() {
 }
 
 /**
+ * Two Factor's class, and the public methods the opt-in WordPress two-factor
+ * step (0.17.0) calls on it, by name: one list, so TwoFactor\available() and
+ * the two_factor preflight check cannot disagree about what "available"
+ * means. A missing class or method means the step cannot run safely and
+ * refuses every SSO sign-in rather than skipping the code.
+ */
+const TWO_FACTOR_CLASS = 'Two_Factor_Core';
+
+
+/**
+ * Filters that site code can use to change who is challenged or which factors
+ * count; the check lists their callbacks. Ours, the platform's enforcement
+ * capability (which decides who the `admins` scope covers), and Two Factor's own
+ * provider filters (Two Factor 0.14.2: two_factor_providers adds or removes a
+ * provider type, two_factor_providers_for_user and
+ * two_factor_enabled_providers_for_user change what one user has).
+ */
+const TWO_FACTOR_SITE_FILTERS = array(
+	'vip_sso_two_factor_accepted_providers',
+	'vip_sso_two_factor_user_in_scope',
+	'wpcom_vip_two_factor_enforcement_cap',
+	'two_factor_providers',
+	'two_factor_providers_for_user',
+	'two_factor_enabled_providers_for_user',
+);
+
+/** Most sibling sites the per-site split check reads, in site ID order; one switch to each, so at most this many switches (twice that in switch_blog events). */
+const TWO_FACTOR_SIBLING_SITES_EXAMINED = 10;
+
+/** The two-factor settings that take one of a fixed list of words: name => recognized values. */
+const TWO_FACTOR_CHOICE_SETTINGS = array(
+	'VIP_SAML_2FA_SCOPE'      => array( 'all', 'admins' ),
+	'VIP_SAML_2FA_UNENROLLED' => array( 'refuse', 'enroll' ),
+);
+
+/**
+ * The two-factor choice settings (scope, users without a factor) set to a
+ * value that is not one of their words, which TwoFactor\enum_setting()
+ * ignores. Names only; writes no audit line. For preflight.
+ *
+ * @return string[]
+ */
+function ignored_two_factor_choice_settings() {
+	$ignored = array();
+
+	foreach ( TWO_FACTOR_CHOICE_SETTINGS as $name => $allowed ) {
+		$raw = env( $name );
+
+		if ( null === $raw ) {
+			continue;
+		}
+
+		$value = is_scalar( $raw ) ? strtolower( trim( (string) $raw ) ) : '';
+
+		if ( ! in_array( $value, $allowed, true ) ) {
+			$ignored[] = $name;
+		}
+	}
+
+	return $ignored;
+}
+
+/**
+ * Sibling sites that do not hold users without a factor to the same rule as
+ * this site, on a multisite in per-site mode (red team 0.17.0 RT-P-02).
+ *
+ * Two Factor keeps a user's factors in network-wide user meta, so a factor
+ * enrolled on a site that requires nothing (or lets people enroll at sign-in)
+ * is held on every site. Only a site that is in refuse mode needs a look, so
+ * nothing is read unless this site requires two-factor in refuse mode and
+ * its settings can differ from its siblings': network mode has one setting,
+ * and a requirement and a mode both pinned by a constant, VIP_SSO_CONFIG or an
+ * environment variable are the same on every site.
+ *
+ * Bounded: one page of at most TWO_FACTOR_SIBLING_SITES_EXAMINED sibling IDs
+ * and one get_blog_option() (one switch, one restore) per sibling. A run that
+ * is not this site in refuse mode on a per-site network makes no switch.
+ *
+ * @param array $state two_factor_state().
+ * @return array{examined: int, weak: int[]}|null Null when there is nothing to compare.
+ */
+function two_factor_sibling_split( array $state ) {
+	if ( ! is_multisite() || is_network_mode() || ! $state['required'] || 'refuse' !== $state['unenrolled'] || ! function_exists( 'get_sites' ) ) {
+		return null;
+	}
+
+	$pinned_required = null !== env_flag( 'VIP_SAML_REQUIRE_2FA', false );
+	$pinned_mode     = null !== env( 'VIP_SAML_2FA_UNENROLLED' ) && ! in_array( 'VIP_SAML_2FA_UNENROLLED', ignored_two_factor_choice_settings(), true );
+
+	if ( $pinned_required && $pinned_mode ) {
+		return null;
+	}
+
+	$current = (int) get_current_blog_id();
+	$ids     = (array) get_sites(
+		array(
+			'fields'  => 'ids',
+			'number'  => TWO_FACTOR_SIBLING_SITES_EXAMINED + 1,
+			'orderby' => 'id',
+			'order'   => 'ASC',
+		)
+	);
+	$weak    = array();
+	$looked  = 0;
+
+	foreach ( $ids as $site_id ) {
+		$site_id = (int) $site_id;
+
+		if ( $current === $site_id ) {
+			continue;
+		}
+
+		if ( $looked >= TWO_FACTOR_SIBLING_SITES_EXAMINED ) {
+			break;
+		}
+
+		++$looked;
+
+		$stored   = get_blog_option( $site_id, OPTION_NAME, array() );
+		$stored   = is_array( $stored ) ? $stored : array();
+		$required = $pinned_required ? true : ( true === parse_flag( $stored['require_2fa'] ?? false ) );
+		$mode     = $pinned_mode ? $state['unenrolled'] : ( 'enroll' === strtolower( trim( (string) ( is_scalar( $stored['two_factor_unenrolled'] ?? null ) ? $stored['two_factor_unenrolled'] : '' ) ) ) ? 'enroll' : 'refuse' );
+
+		if ( ! $required || 'enroll' === $mode ) {
+			$weak[] = $site_id;
+		}
+	}
+
+	return array(
+		'examined' => $looked,
+		'weak'     => $weak,
+	);
+}
+
+/**
+ * What Two Factor lacks: the class name when it is absent, else each missing
+ * method. Empty means the API is all there. Reads nothing from the database.
+ *
+ * @return string[]
+ */
+function two_factor_api_missing() {
+	if ( ! class_exists( TWO_FACTOR_CLASS ) ) {
+		return array( TWO_FACTOR_CLASS );
+	}
+
+	$missing = array();
+
+	// One list with TwoFactor\available(); read at call time (autoload order loads this file first).
+	foreach ( REQUIRED_API_METHODS as $method ) {
+		if ( ! is_callable( array( TWO_FACTOR_CLASS, $method ) ) ) {
+			$missing[] = TWO_FACTOR_CLASS . '::' . $method;
+		}
+	}
+
+	return $missing;
+}
+
+/**
+ * The opt-in two-factor step as the status surfaces report it: whether it is
+ * required on this site, its scope and unenrolled mode, and whether Two
+ * Factor is available. Answers come from the TwoFactor namespace (new in
+ * 0.17.0) when it is loaded, else from the safe off defaults; availability
+ * falls back to the shared API list. One request-cached setting read at
+ * most, and no blog switch.
+ *
+ * @return array{required: bool, scope: string, unenrolled: string, available: bool, missing: string[]}
+ */
+function two_factor_state() {
+	$ns      = 'WPVIP\\SSO\\TwoFactor\\';
+	$missing = two_factor_api_missing();
+
+	return array(
+		'required'   => function_exists( $ns . 'required' ) ? (bool) call_user_func( $ns . 'required' ) : false,
+		'scope'      => function_exists( $ns . 'scope' ) ? (string) call_user_func( $ns . 'scope' ) : 'all',
+		'unenrolled' => function_exists( $ns . 'unenrolled_mode' ) ? (string) call_user_func( $ns . 'unenrolled_mode' ) : 'refuse',
+		'available'  => function_exists( $ns . 'available' ) ? (bool) call_user_func( $ns . 'available' ) : ! $missing,
+		'missing'    => $missing,
+	);
+}
+
+/**
+ * The recovery steps for a site whose two-factor requirement refuses every
+ * sign-in. The kill switch always works. The environment variable works only
+ * when the requirement does not come from a VIP_SSO_CONFIG key or a
+ * VIP_SAML_REQUIRE_2FA constant, because env() reads those first.
+ *
+ * @return string
+ */
+function two_factor_recovery_text() {
+	$source = env_source( 'VIP_SAML_REQUIRE_2FA' );
+
+	$kill = 'turn on the kill switch (WPVIP_SSO_KILL_SWITCH set to true in the VIP Dashboard), which always works.';
+
+	if ( null !== $source && ( 0 === strpos( $source, 'VIP_SSO_CONFIG[' ) || defined( 'VIP_SAML_REQUIRE_2FA' ) ) ) {
+		return sprintf(
+			'turn it off in %s, which decides the setting (the WPVIP_SSO_REQUIRE_2FA environment variable cannot override it), or %s',
+			$source,
+			$kill
+		);
+	}
+
+	return 'set WPVIP_SSO_REQUIRE_2FA to false in the VIP Dashboard, or ' . $kill;
+}
+
+/**
  * two_factor: our callback on the platform's wpcom_vip_use_custom_sso narrows
  * its 2FA exemption to SAML sessions, but passes through any decision an
  * earlier callback made. Any other callback there may give the whole site
@@ -3540,20 +3783,373 @@ function check_two_factor() {
 		}
 	}
 
+	// Site code on the two-factor step's filters is trusted (it can change
+	// who is challenged); list it so an operator sees it.
+	$site_filters = array();
+
+	foreach ( TWO_FACTOR_SITE_FILTERS as $hook ) {
+		foreach ( hook_callbacks( $hook ) as $priority => $callbacks ) {
+			foreach ( (array) $callbacks as $callback ) {
+				$function       = is_array( $callback ) && array_key_exists( 'function', $callback ) ? $callback['function'] : $callback;
+				$site_filters[] = sprintf( '%s: %s (priority %d)', $hook, describe_callback( $function ), (int) $priority );
+			}
+		}
+	}
+
+	$state  = two_factor_state();
 	$detail = array(
 		'narrowing_callback' => $found,
 		'other_callbacks'    => $others,
+		'require_2fa'        => $state['required'],
+		'scope'              => $state['scope'],
+		'unenrolled'         => $state['unenrolled'],
+		'two_factor_api'     => $state['available'],
+		'missing_api'        => $state['missing'],
+		'site_filters'       => $site_filters,
 	);
 
+	// With the option on and no Two Factor, every SSO sign-in is refused
+	// (fail closed): the one state here that is a fail, not a warning.
+	if ( $state['required'] && ! $state['available'] ) {
+		return check(
+			'two_factor',
+			'fail',
+			sprintf(
+				'WordPress two-factor is required after SSO sign-in, but Two Factor is not available%s, so every SSO sign-in is refused. Restore Two Factor, or %s',
+				$state['missing'] ? ' (missing: ' . implode( ', ', $state['missing'] ) . ')' : '',
+				two_factor_recovery_text()
+			),
+			$detail
+		);
+	}
+
+	$suffix = $state['required']
+		? sprintf( ' WordPress two-factor is required after SSO sign-in (scope %s, users without a factor: %s).', $state['scope'], $state['unenrolled'] )
+		: '';
+
+	// Per-site mode: factors are network-wide, so a sibling that requires
+	// nothing (or lets people enroll at sign-in) can mint a factor that this
+	// site in refuse mode would then count.
+	$split = two_factor_sibling_split( $state );
+
+	if ( $split && $split['weak'] ) {
+		$detail['sibling_sites_examined'] = $split['examined'];
+		$detail['sibling_sites_weaker']   = $split['weak'];
+
+		$one = 1 === count( $split['weak'] );
+
+		$suffix .= sprintf(
+			' This network is in per-site mode and %s %s (of %d other site(s) examined) %s two-factor off or let users without a factor sign in to set one up. A second factor belongs to the user on every site of the network, so one enrolled there is held here too. Refuse mode stays strict on this site: it counts a factor only if it was set up before this site required two-factor, or this site trusts it (the user passed a code here when adding it, or confirmed it here with one code after an administrator allowed setup). A user whose factor was set up on such a site later is held to that rule here and needs a setup pass. Require two-factor in refuse mode on every site, or use network mode, so the sites agree.',
+			$one ? 'site' : 'sites',
+			implode( ', ', $split['weak'] ),
+			$split['examined'],
+			$one ? 'has' : 'have'
+		);
+	}
+
 	if ( $others ) {
-		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ), $detail );
+		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ) . $suffix, $detail );
 	}
 
 	if ( ! $found ) {
-		return check( 'two_factor', 'warn', 'The callback that limits the platform two-factor exemption to SSO sessions is not attached.', $detail );
+		return check( 'two_factor', 'warn', 'The callback that limits the platform two-factor exemption to SSO sessions is not attached.' . $suffix, $detail );
 	}
 
-	return check( 'two_factor', 'pass', 'The platform two-factor exemption applies to SSO sessions only.', $detail );
+	if ( $split && $split['weak'] ) {
+		return check( 'two_factor', 'warn', 'The platform two-factor exemption applies to SSO sessions only.' . $suffix, $detail );
+	}
+
+	return check( 'two_factor', 'pass', 'The platform two-factor exemption applies to SSO sessions only.' . $suffix, $detail );
+}
+
+/**
+ * Why the registry did not load an entry, as one operator sentence each
+ * (Idps\rejected() reasons).
+ */
+const IDP_REJECTION_REASONS = array(
+	'key_duplicate'       => 'its key is used by more than one entry',
+	'entity_id_duplicate' => 'its entity ID is the primary identity provider\'s or another entry\'s',
+	'domain_overlap'      => 'an email domain it lists is also listed by another identity provider',
+	'binding_off'         => 'identity binding is off (VIP_SAML_IDENTITY_BINDING), and without binding nothing keeps one identity provider from taking over an account another one made',
+	'cap'                 => 'the list is over the limit of nine additional identity providers',
+	'shape'               => 'it is not an object',
+	'key'                 => 'its key is not 1 to 32 lowercase letters, digits or hyphens, or it is "primary"',
+	'label'               => 'its label is empty or longer than 64 characters',
+	'entity_id'           => 'its entity ID is missing or not a plain string',
+	'sso_url'             => 'its sign-in URL is not https',
+	'slo_url'             => 'its logout URL is not https',
+	'certs'               => 'its signing certificates are missing, more than two, or do not parse',
+	'domains'             => 'its email domains are missing or not plain lowercase domain names',
+	'sites'               => 'its site list is not a list of site IDs',
+	'field'               => 'a text field is too long or has control characters',
+	'map'                 => 'its role map or attribute map is not a map of text values or lists',
+);
+
+/**
+ * The additional IdPs that loaded, by key.
+ *
+ * @return array<string,array>
+ */
+function loaded_additional_idps() {
+	return array_diff_key( idps_all(), array( PRIMARY_IDP => true ) );
+}
+
+/**
+ * idps: the additional identity provider list as a whole. An entry the
+ * registry refused is a failure with its reason (the entry is not loaded, so
+ * nobody can sign in through it); with several identity providers loaded, the
+ * security downgrades that are site-wide say so (plan 0.17.0 D9). Skipped when
+ * no additional identity provider is configured, so a single-IdP site's
+ * report is the 0.16.0 one plus this skipped row. In memory: the registry's
+ * list is read once and primed with the other network options.
+ *
+ * @return array
+ */
+function check_idps() {
+	$stored   = idps_stored();
+	$rejected = idps_rejected();
+
+	if ( array() === $stored && array() === $rejected ) {
+		return check( 'idps', 'skip', 'No additional identity providers are configured.' );
+	}
+
+	$loaded   = loaded_additional_idps();
+	$disabled = array_values( array_column( array_filter( $stored, static fn( $entry ) => empty( $entry['enabled'] ) ), 'key' ) );
+	$fails    = array();
+	$warns    = array();
+
+	foreach ( $rejected as $name => $reason ) {
+		$fails[] = sprintf(
+			'Identity provider %s was not loaded: %s.',
+			$name,
+			IDP_REJECTION_REASONS[ $reason ] ?? $reason
+		);
+	}
+
+	// Q8: an entry that reuses the primary's entity ID (the constant, or the IdP
+	// in its metadata) takes the primary's responses by Issuer and fails them on
+	// signature. The registry refuses it at load when enabled; a disabled one
+	// would collide the moment it is enabled, so it is named here too.
+	$primary_ids = (array) ( idps_primary()['entity_ids'] ?? array() );
+
+	foreach ( $stored as $entry ) {
+		if ( in_array( $entry['entity_id'], $primary_ids, true ) ) {
+			$warns[] = sprintf(
+				'Identity provider %s uses the same entity ID as the primary identity provider%s. Responses from the primary name that entity ID, so this entry would take them and fail them on signature. Give it its own entity ID, or remove it.',
+				$entry['key'],
+				empty( $entry['enabled'] ) ? ' (it is disabled; enabled, the registry would refuse it)' : ''
+			);
+		}
+	}
+
+	if ( $loaded ) {
+		$downgrades = array_keys(
+			array_filter(
+				array(
+					'VIP_SAML_ALLOW_SHA1'                => allows_sha1(),
+					'VIP_SAML_ALLOW_UNAUTHENTICATED_CBC' => allows_unauthenticated_cbc(),
+					'VIP_SAML_ALLOW_MISSING_AUDIENCE'    => allows_missing_audience(),
+				)
+			)
+		);
+
+		if ( $downgrades ) {
+			$warns[] = sprintf( '%s is on, and a security downgrade applies to every identity provider, not only the one that needed it: %d additional identity provider(s) are trusted on these terms too.', implode( ', ', $downgrades ), count( $loaded ) );
+		}
+	}
+
+	$detail = array(
+		'source'   => idps_source(),
+		'loaded'   => array_keys( $loaded ),
+		'disabled' => $disabled,
+		'rejected' => $rejected,
+	);
+
+	return resolve(
+		'idps',
+		$fails,
+		$warns,
+		sprintf( '%d additional identity provider(s) loaded: %s.', count( $loaded ), implode( ', ', array_keys( $loaded ) ) ),
+		$detail
+	);
+}
+
+/**
+ * idp_credentials: each loaded additional identity provider's signing
+ * certificates parse and are in date, and the class of IdP its entity ID and
+ * sign-in URL name. Read from the registry's parsed entry: no configuration
+ * build, no query, no blog switch. The sign-in and logout URLs were checked
+ * (https outside a local environment) when the entry loaded; single logout
+ * for an additional identity provider is local only in this release (D11).
+ *
+ * @param int $now       Current Unix time.
+ * @param int $warn_days Expiry warning window.
+ * @return array
+ */
+function check_idp_credentials( $now, $warn_days ) {
+	$loaded = loaded_additional_idps();
+
+	if ( array() === $loaded ) {
+		return check( 'idp_credentials', 'skip', 'No additional identity providers are loaded.' );
+	}
+
+	$fails  = array();
+	$warns  = array();
+	$detail = array();
+
+	foreach ( $loaded as $key => $entry ) {
+		$infos = array();
+
+		foreach ( array_values( $entry['certs'] ) as $n => $cert ) {
+			$info = cert_info( $cert, $now );
+			$name = sprintf( 'Identity provider %s: signing certificate %d of %d', $key, $n + 1, count( $entry['certs'] ) );
+
+			if ( null === $info ) {
+				$fails[] = $name . ' does not parse.';
+			} elseif ( $info['expired'] ) {
+				$infos[] = $info;
+				$fails[] = sprintf( '%s expired on %s.', $name, $info['expires_on'] );
+			} else {
+				$infos[] = $info;
+
+				if ( $info['days_left'] <= $warn_days ) {
+					$warns[] = sprintf( '%s expires on %s (%s).', $name, $info['expires_on'], days( $info['days_left'] ) );
+				}
+			}
+		}
+
+		usort( $infos, static fn( $a, $b ) => $a['not_after_ts'] <=> $b['not_after_ts'] );
+
+		$detail[ $key ] = array(
+			'label'        => $entry['label'],
+			'entity_id'    => redact_userinfo( $entry['entity_id'] ),
+			'sso_url'      => redact_userinfo( $entry['sso_url'] ),
+			'profile'      => idp_profile_for( $entry['entity_id'], $entry['sso_url'] )[0],
+			'certificates' => count( $entry['certs'] ),
+			'expires_on'   => $infos ? $infos[0]['expires_on'] : '',
+			'days_left'    => $infos ? $infos[0]['days_left'] : null,
+			'logout'       => 'local',
+		);
+	}
+
+	return resolve( 'idp_credentials', $fails, $warns, sprintf( 'The signing certificates of %d additional identity provider(s) are valid.', count( $loaded ) ), array( 'idps' => $detail ) );
+}
+
+/**
+ * idp_roles: each loaded additional identity provider's own role map (plan
+ * 0.17.0 D8). An empty map is fine and the default: its users get the default
+ * role only. A map is judged as the primary's is (roles that exist, shapes
+ * that apply), and one that grants an administrator-level role or Super
+ * Admin warns by name, because an additional identity provider is usually
+ * another brand's directory. Read through the same functions a sign-in
+ * uses, under `Idps\with_idp()`, so it reports what a sign-in through that
+ * identity provider would do and never the primary's map.
+ *
+ * @return array
+ */
+function check_idp_roles() {
+	$loaded = loaded_additional_idps();
+
+	if ( array() === $loaded ) {
+		return check( 'idp_roles', 'skip', 'No additional identity providers are loaded.' );
+	}
+
+	$fails   = array();
+	$warns   = array();
+	$detail  = array();
+	$network = is_network_mode();
+	$manage  = env_flag( 'VIP_SAML_MANAGE_ROLES', false );
+
+	foreach ( array_keys( $loaded ) as $key ) {
+		$view   = with_idp(
+			$key,
+			static fn() => array(
+				'map'       => effective_role_map(),
+				'attribute' => role_attribute_chosen() ? role_attribute_name( array() ) : '',
+			)
+		);
+		$found  = idp_role_map_findings( $view['map'], $network );
+		$prefix = sprintf( 'Identity provider %s:', $key );
+
+		if ( $found['missing'] ) {
+			$fails[] = sprintf( '%s the role map names roles that do not exist on this site: %s.', $prefix, implode( ', ', $found['missing'] ) );
+		}
+
+		if ( $found['privileged'] ) {
+			$warns[] = sprintf( '%s groups mapped to an administrator-level role (one with manage_options, or a user, network, plugin, or theme management capability) or to Super Admin: %s. An additional identity provider should map to the least privilege its users need.', $prefix, implode( ', ', $found['privileged'] ) );
+		}
+
+		if ( $found['superadmin_ignored'] ) {
+			$warns[] = sprintf( '%s groups mapped to superadmin are ignored outside network mode: %s.', $prefix, implode( ', ', $found['superadmin_ignored'] ) );
+		}
+
+		if ( $found['unrecognized'] ) {
+			$warns[] = sprintf( '%s groups mapped to a value VIP SSO does not recognize, so signing in with them changes no role: %s.', $prefix, implode( ', ', $found['unrecognized'] ) );
+		}
+
+		if ( array() !== $view['map'] && false === $manage ) {
+			$warns[] = sprintf( '%s VIP_SAML_MANAGE_ROLES is off, so its role map is not applied.', $prefix );
+		}
+
+		if ( array() === $view['map'] && '' !== $view['attribute'] ) {
+			$warns[] = sprintf( '%s a group attribute (%s) is set but the role map is empty, so every user gets the default role.', $prefix, $view['attribute'] );
+		}
+
+		$detail[ $key ] = array(
+			'groups'            => count( $view['map'] ),
+			'group_attribute'   => $view['attribute'],
+			'missing_roles'     => $found['missing'],
+			'privileged_groups' => $found['privileged'],
+			'default_role_only' => array() === $view['map'],
+		);
+	}
+
+	return resolve( 'idp_roles', $fails, $warns, sprintf( 'The role maps of %d additional identity provider(s) name roles that exist and none is administrator-level.', count( $loaded ) ), array( 'idps' => $detail ) );
+}
+
+/**
+ * What is wrong with one role map, by group, as check_role_map() judges the
+ * primary's: roles that do not exist here, groups that reach an
+ * administrator-level role (or Super Admin in network mode), `superadmin`
+ * entries that do nothing outside network mode, and values that change no role.
+ *
+ * @param array $map          Role map, group => value.
+ * @param bool  $network_mode Whether SSO runs network-wide.
+ * @return array { missing: string[], privileged: string[], superadmin_ignored: string[], unrecognized: string[] }
+ */
+function idp_role_map_findings( array $map, $network_mode ) {
+	$found = array(
+		'missing'            => array(),
+		'privileged'         => array(),
+		'superadmin_ignored' => array(),
+		'unrecognized'       => array(),
+	);
+
+	foreach ( $map as $group => $value ) {
+		$parsed = mapped_roles( $value );
+
+		foreach ( $parsed['roles'] as $role ) {
+			if ( null === get_role( $role ) ) {
+				$found['missing'][ $role ] = $role;
+			}
+		}
+
+		if ( $parsed['superadmin'] && ! $network_mode ) {
+			$found['superadmin_ignored'][] = (string) $group;
+		}
+
+		if ( ( $parsed['superadmin'] && $network_mode ) || grants_admin( $parsed['roles'] ) ) {
+			$found['privileged'][] = (string) $group;
+		}
+
+		if ( ! is_recognized_role_map_value( $value ) ) {
+			$found['unrecognized'][] = (string) $group;
+		}
+	}
+
+	$found['missing'] = array_values( $found['missing'] );
+
+	return $found;
 }
 
 /**
@@ -3818,7 +4414,7 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 	$pending  = 0;
 	$legacy   = 0;
 	$no_idp   = array();
-	$scoped   = idp_scoped();
+	$scoped   = per_site_mode(); // Per-site configs only: with several IdPs on one config an unrecorded binding is the primary's.
 
 	foreach ( $overview as $id => $row ) {
 		if ( 'pending' === $row['status'] ) {
@@ -3863,6 +4459,35 @@ function check_identity_binding( array $config, $cap = MAX_EXAMINED, $source = '
 	// Per-site configs only, so a single-site or network-mode report is unchanged.
 	if ( $scoped ) {
 		$detail['idp_unrecorded_count'] = count( $no_idp );
+	}
+
+	// Additional identity providers configured: administrator-level accounts
+	// bound to an identity provider nothing serves now (a removed or skipped
+	// entry) cannot sign in until an operator rebinds them (plan 0.17.0 6.1,
+	// control 8). In memory, from the census rows already read. Nothing is
+	// added to a report without one, so a single-IdP report is unchanged.
+	if ( array() !== idps_stored() || array() !== idps_rejected() || array() !== unloaded_bound_idps() ) {
+		$served   = array_filter( array_merge( array( (string) ( $config['idp']['entityId'] ?? '' ) ), loaded_entity_ids() ), 'strlen' );
+		$unserved = array_keys( array_filter( $overview, static fn( $row ) => in_array( $row['status'], array( 'bound', 'legacy' ), true ) && '' !== (string) $row['idp'] && ! in_array( $row['idp'], $served, true ) ) );
+		// The keys those accounts were bound under (red team 0.18.0 PR-01), so the warning still names the IdP after its entry is gone.
+		$removed = array_values( array_unique( array_filter( array_map( 'strval', array_values( unloaded_bound_idps() ) ), 'strlen' ) ) );
+
+		$detail['idp_unloaded_count'] = count( $unserved );
+
+		if ( $removed ) {
+			$detail['idp_unloaded_keys'] = array_slice( $removed, 0, LIST_CAP );
+		}
+
+		if ( $unserved ) {
+			$warns[] = sprintf(
+				'%d administrator-level account(s) are bound to an identity provider this site no longer loads%s, so they cannot sign in with SSO until an operator moves them to one that is loaded: wp vip-sso bind <user> --replace --next-sign-in --idp=<key> (without --idp the bind targets the primary). The primary identity provider cannot sign in to them. Loaded keys: %s. IDs: %s%s.',
+				count( $unserved ),
+				$removed ? ' (key ' . implode( ', ', array_slice( $removed, 0, 10 ) ) . ')' : '',
+				implode( ', ', array_map( 'strval', array_keys( idps_all() ) ) ),
+				implode( ', ', array_slice( $unserved, 0, 10 ) ),
+				count( $unserved ) > 10 ? sprintf( ' and %d more', count( $unserved ) - 10 ) : ''
+			);
+		}
 	}
 
 	if ( $no_idp ) {

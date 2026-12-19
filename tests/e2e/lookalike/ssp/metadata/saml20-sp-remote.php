@@ -71,3 +71,8 @@ $mode = lookalike_mode( 'auth0' );
 $entry                       = lookalike_sp_base( 'auth0', LOOKALIKE_SPS['auth0'], 'assertion' ) + lookalike_nameid( LOOKALIKE_NAMEID, LOOKALIKE_UNSPEC );
 $entry['signature.algorithm'] = 'sha256' === ( $mode['algo'] ?? 'sha1' ) ? LOOKALIKE_RSA_256 : LOOKALIKE_RSA_SHA1;
 $metadata[ 'http://localhost:' . LOOKALIKE_SPS['auth0'] . '/' ] = $entry;
+
+// The spoof IdP: the multi-IdP instance (8107) is its relying party. Signs both the response and the
+// assertion with its own key (so only the key can be what the site refuses), NameID from the email claim.
+$entry = lookalike_sp_base( 'spoof', LOOKALIKE_SPS['spoof'], 'both' ) + lookalike_nameid( LOOKALIKE_MAIL, LOOKALIKE_EMAIL );
+$metadata[ 'http://localhost:' . LOOKALIKE_SPS['spoof'] . '/' ] = $entry;

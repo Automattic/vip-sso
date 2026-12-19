@@ -478,6 +478,36 @@ services:
       - ./fixtures/client-mu-multisite-port-shim.php:/var/www/html/wp-content/client-mu-plugins/e2e-multisite-port-shim.php:ro
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Multi-IdP instance (port 8107): primary IdP Keycloak realm vip-e2e by constants,
+  # additional IdPs stored by the specs (multi-idp-*.spec.js; multiidp-instance.sh).
+  wordpress-multiidp:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_multiidp_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_MULTIIDP:-}
+    volumes:
+      - wordpress_data_multiidp:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    ports:
+      - "8107:80"
+
+  cli-multiidp:
+    image: *cli-image
+    depends_on:
+      - wordpress-multiidp
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_multiidp_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_MULTIIDP:-}
+    volumes:
+      - wordpress_data_multiidp:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+    entrypoint: ["tail", "-f", "/dev/null"]
+
   # --- Table install instance: a plain single site whose
   # claim tables the spec drops and heals (store-install.spec.js). Its own
   # table prefix and database volume keep that away from every other
@@ -814,6 +844,7 @@ volumes:
   wordpress_data_config:
   wordpress_data_sharedcookie:
   wordpress_data_persite:
+  wordpress_data_multiidp:
   wordpress_data_store:
   wordpress_data_defaults:
   wordpress_data_cache:

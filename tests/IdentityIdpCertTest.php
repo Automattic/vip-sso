@@ -1215,7 +1215,7 @@ class IdentityIdpCertTest extends TestCase {
 			( new \WPVIP\SSO\CLI() )->bindings( [], [ 'status' => 'all', 'format' => 'json' ] );
 		} );
 
-		$this->assertSame( [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ], $run['out'][0][3] );
+		$this->assertSame( [ 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'entity_id', 'cert' ], $run['out'][0][3] );
 		$rows = array_column( $run['out'][0][2], null, 'ID' );
 		$this->assertSame( substr( self::fp( 'a' ), 0, 12 ), $rows[10]['cert'] );
 		$this->assertSame( 12, strlen( $rows[10]['cert'] ) );

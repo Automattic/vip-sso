@@ -12,6 +12,13 @@
  *    The same table holds the per-account binding lock (KIND_BINDING_LOCK):
  *    one row per account, taken by the same `INSERT IGNORE`, expiring after
  *    BINDING_LOCK_TTL seconds and removed by an exact-key delete.
+ *    KIND_REGISTRY_LOCK (8) is the try-lock on the bound-IdP registry option
+ *    (key `bound-idps`, same TTL and exact-token release): Identity takes it
+ *    around every read-modify-write of that option.
+ *    The two-factor challenge also claims here (0.17.0 red team RT-P-03):
+ *    KIND_2FA_FORM spends a challenge form token once, KIND_2FA_ATTEMPT
+ *    takes one of a challenge's few code attempts, both until the
+ *    challenge's own expiry.
  *  - `vip_sso_name_id`: a permanent unique claim of (IdP scope, NameID hash)
  *    by one user ID, taken before the usermeta write so one NameID cannot
  *    bind two accounts (V1-10).
@@ -58,6 +65,9 @@ const KIND_LOGOUT_REQUEST  = 2;
 const KIND_LOGOUT_RESPONSE = 3;
 const KIND_SIGN_IN_ANSWER  = 4;
 const KIND_BINDING_LOCK    = 5;
+const KIND_2FA_FORM        = 6;
+const KIND_2FA_ATTEMPT     = 7;
+const KIND_REGISTRY_LOCK   = 8;
 const KIND_SELF_TEST       = 255;
 const CLAIMED              = 'claimed';
 const ALREADY_OWNED        = 'owned';
@@ -173,7 +183,7 @@ function valid_key( string $key ): bool {
  * @return bool
  */
 function valid_kind( int $kind ): bool {
-	return in_array( $kind, array( KIND_ASSERTION, KIND_LOGOUT_REQUEST, KIND_LOGOUT_RESPONSE, KIND_SIGN_IN_ANSWER, KIND_BINDING_LOCK, KIND_SELF_TEST ), true );
+	return in_array( $kind, array( KIND_ASSERTION, KIND_LOGOUT_REQUEST, KIND_LOGOUT_RESPONSE, KIND_SIGN_IN_ANSWER, KIND_BINDING_LOCK, KIND_2FA_FORM, KIND_2FA_ATTEMPT, KIND_REGISTRY_LOCK, KIND_SELF_TEST ), true );
 }
 
 /**
@@ -222,26 +232,58 @@ function claim( int $kind, string $id, int $expires_at ): string {
  * @return array array( 'state' => CLAIMED|DUPLICATE|UNAVAILABLE, 'token' => int ). `token` is the expiry this call wrote, 0 unless CLAIMED.
  */
 function lock_account( int $user_id ): array {
-	$none = array(
-		'state' => UNAVAILABLE,
-		'token' => 0,
-	);
-
 	if ( $user_id < 1 ) {
-		return $none;
+		return array(
+			'state' => UNAVAILABLE,
+			'token' => 0,
+		);
 	}
 
-	$expires = time() + BINDING_LOCK_TTL;
-	$state   = claim( KIND_BINDING_LOCK, (string) $user_id, $expires );
+	return take_lock( KIND_BINDING_LOCK, (string) $user_id );
+}
 
-	if ( DUPLICATE === $state && reap_account_lock( $user_id ) ) {
-		$state = claim( KIND_BINDING_LOCK, (string) $user_id, $expires );
+/**
+ * Take the try-lock of one kind and id (lock_account(), lock_registry()): one
+ * `INSERT IGNORE`, an expired row of a dead holder deleted first.
+ *
+ * @internal
+ * @param int    $kind A lock KIND_* constant.
+ * @param string $id   What is locked.
+ * @return array array( 'state' => CLAIMED|DUPLICATE|UNAVAILABLE, 'token' => int ).
+ */
+function take_lock( int $kind, string $id ): array {
+	$expires = time() + BINDING_LOCK_TTL;
+	$state   = claim( $kind, $id, $expires );
+
+	if ( DUPLICATE === $state && reap_lock( $kind, $id ) ) {
+		$state = claim( $kind, $id, $expires );
 	}
 
 	return array(
 		'state' => $state,
 		'token' => CLAIMED === $state ? $expires : 0,
 	);
+}
+
+/**
+ * Take the lock that serializes read-modify-write of the bound-IdP registry
+ * option (`vip_sso_idp_bound`, Identity\update_bound_idp_registry(), verify
+ * 0.18.0 r2 R2-04). A try-lock like lock_account(): it never waits.
+ *
+ * @return array array( 'state' => CLAIMED|DUPLICATE|UNAVAILABLE, 'token' => int ).
+ */
+function lock_registry(): array {
+	return take_lock( KIND_REGISTRY_LOCK, 'bound-idps' );
+}
+
+/**
+ * Release the registry lock: the exact row this holder wrote (unlock_account()).
+ *
+ * @param int $token The token lock_registry() returned; positive.
+ * @return bool True when that row was deleted.
+ */
+function unlock_registry( int $token ): bool {
+	return release_lock( KIND_REGISTRY_LOCK, 'bound-idps', $token );
 }
 
 /**
@@ -254,14 +296,26 @@ function lock_account( int $user_id ): array {
  * @return bool True when an expired lock row was deleted.
  */
 function reap_account_lock( int $user_id ): bool {
+	return $user_id >= 1 && reap_lock( KIND_BINDING_LOCK, (string) $user_id );
+}
+
+/**
+ * Delete a lock of one kind and id if it has expired.
+ *
+ * @internal
+ * @param int    $kind A lock KIND_* constant.
+ * @param string $id   What is locked.
+ * @return bool True when an expired lock row was deleted.
+ */
+function reap_lock( int $kind, string $id ): bool {
 	global $wpdb;
 
-	if ( ! is_object( $wpdb ) || $user_id < 1 ) {
+	if ( ! is_object( $wpdb ) || ! valid_kind( $kind ) || '' === $id ) {
 		return false;
 	}
 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; removes one expired lock row from the primary (R13 fence).
-	$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at < %d LIMIT 1', replay_table(), replay_key( KIND_BINDING_LOCK, (string) $user_id ), KIND_BINDING_LOCK, time() ) );
+	$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at < %d LIMIT 1', replay_table(), replay_key( $kind, $id ), $kind, time() ) );
 
 	return 1 === $result;
 }
@@ -277,14 +331,27 @@ function reap_account_lock( int $user_id ): bool {
  * @return bool True when that row was deleted.
  */
 function unlock_account( int $user_id, int $token ): bool {
+	return $user_id >= 1 && release_lock( KIND_BINDING_LOCK, (string) $user_id, $token );
+}
+
+/**
+ * Release a lock of one kind and id: the exact row the holder wrote.
+ *
+ * @internal
+ * @param int    $kind  A lock KIND_* constant.
+ * @param string $id    What is locked.
+ * @param int    $token The expiry take_lock() returned; positive.
+ * @return bool True when that row was deleted.
+ */
+function release_lock( int $kind, string $id, int $token ): bool {
 	global $wpdb;
 
-	if ( ! is_object( $wpdb ) || $user_id < 1 || $token < 1 ) {
+	if ( ! is_object( $wpdb ) || ! valid_kind( $kind ) || '' === $id || $token < 1 ) {
 		return false;
 	}
 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- plugin-owned replay table; a lock release must reach the primary and must never be cached (R13 fence).
-	$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1', replay_table(), replay_key( KIND_BINDING_LOCK, (string) $user_id ), KIND_BINDING_LOCK, $token ) );
+	$result = $wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1', replay_table(), replay_key( $kind, $id ), $kind, $token ) );
 
 	return 1 === $result;
 }
@@ -670,6 +737,54 @@ function last_read_error(): string {
 	global $wpdb;
 
 	return is_object( $wpdb ) ? (string) ( $wpdb->last_error ?? '' ) : '';
+}
+
+/**
+ * Send this request's later reads to the primary database when the drop-in
+ * offers it (VIP's HyperDB: `send_reads_to_masters()`); nothing elsewhere.
+ * Used before a read that must be current, the registry's fresh read and the
+ * holder lookup (verify 0.18.0 r3 R3-02). Rare paths only.
+ *
+ * @return void
+ */
+function reads_to_primary(): void {
+	global $wpdb;
+
+	if ( is_object( $wpdb ) && method_exists( $wpdb, 'send_reads_to_masters' ) ) {
+		$wpdb->send_reads_to_masters();
+	}
+}
+
+/**
+ * Whether any account has a user meta row with this key and value: one
+ * `SELECT 1 ... LIMIT 1` on the table's `meta_key` index, which the statement
+ * names (as role_holders() does). No SQL_CALC_FOUND_ROWS, no ORDER BY, no
+ * user query, so a `pre_get_users` filter cannot hide a holder (verify 0.18.0
+ * r2 R2-04, R2-05). For Identity\unloaded_bound_idps(): the entity ID of an
+ * additional IdP an account was bound under. Arguments are two strings from
+ * the plugin's own registry, never request text.
+ *
+ * @param string $meta_key   Meta key; non-empty.
+ * @param string $meta_value Meta value; non-empty.
+ * @return bool|null True when a row exists, false when none, null on invalid input or any error (a caller treats null as "still held").
+ */
+function meta_value_held( string $meta_key, string $meta_value ): ?bool {
+	global $wpdb;
+
+	reads_to_primary();
+
+	if ( ! is_object( $wpdb ) || '' === $meta_key || '' === $meta_value || ! is_string( $wpdb->usermeta ?? null ) || '' === $wpdb->usermeta ) {
+		return null;
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- read-only existence check on WordPress's user meta table; WP_User_Query adds found-rows counting and ordering and runs user filters, and the answer must be current (R13 fence).
+	$rows = $wpdb->get_col( $wpdb->prepare( 'SELECT 1 FROM %i FORCE INDEX (meta_key) WHERE meta_key = %s AND meta_value = %s LIMIT 1', $wpdb->usermeta, $meta_key, $meta_value ) );
+
+	if ( ! is_array( $rows ) || '' !== (string) $wpdb->last_error ) {
+		return null;
+	}
+
+	return array() !== $rows;
 }
 
 /**

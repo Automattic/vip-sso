@@ -79,6 +79,13 @@ $config = array(
 		// NameID and releases no attributes.
 		'google-user:' . $pw    => array( 'primary_email' => array( 'google-user@example.test' ) ),
 
+		// The spoof IdP's user: the address of an account that already exists on the multi-IdP
+		// instance (multi-idp-wrong-issuer.spec.js), asserting an administrator group.
+		'spoof-user:' . $pw     => array(
+			$soap . 'emailaddress' => array( 'mi-victim@example.test' ),
+			'groups'               => array( 'CMS-Admins' ),
+		),
+
 		// Auth0-like: default profile mappings.
 		'auth0-user:' . $pw     => array(
 			$soap . 'nameidentifier' => array( 'auth0|e2elookalike001' ),

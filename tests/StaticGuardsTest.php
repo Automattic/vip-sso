@@ -52,7 +52,7 @@ class StaticGuardsTest extends TestCase {
 	// ---- R13: the store is the only file that touches the database ----
 
 	/** The `$wpdb` members the store may use. */
-	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_col', 'last_error', 'usermeta', 'get_charset_collate', 'base_prefix', 'esc_like' );
+	private const STORE_WPDB_MEMBERS = array( 'prepare', 'query', 'get_var', 'get_row', 'get_col', 'last_error', 'usermeta', 'get_charset_collate', 'base_prefix', 'esc_like', 'send_reads_to_masters' );
 
 	/**
 	 * The one read outside the plugin's own tables (red-team 0.12.1 PR-02,
@@ -89,6 +89,7 @@ class StaticGuardsTest extends TestCase {
 		'DELETE FROM %i WHERE claim_key = UNHEX(%s) AND kind = %d AND expires_at = %d LIMIT 1',
 		'DROP TABLE IF EXISTS %i',
 		'SELECT user_id FROM %i FORCE INDEX (meta_key) WHERE meta_key IN (' . self::ROLE_HOLDER_KEYS . ') AND meta_value REGEXP %s LIMIT %d',
+		'SELECT 1 FROM %i FORCE INDEX (meta_key) WHERE meta_key = %s AND meta_value = %s LIMIT 1',
 	);
 
 	/** The section 4.1 schema, byte for byte, as the store's source holds it. */

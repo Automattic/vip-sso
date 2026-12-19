@@ -542,7 +542,8 @@ class IdentityTest extends TestCase {
 
 		$this->assertSame( [ 'WPVIP\\SSO\\Security\\reject_replayed_assertion' ], $registered[5] ?? null, 'replay protection first' );
 		$this->assertSame( [ 'WPVIP\\SSO\\Support\\refuse_saml_into_support_account' ], $registered[6] ?? null, 'then the support guard' );
-		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike' ], $registered[7] ?? null, 'then this check' );
+		// Same priority, registration order: the look-alike check, then the per-IdP email domain check (0.18.0).
+		$this->assertSame( [ 'WPVIP\\SSO\\Identity\\refuse_email_lookalike', 'WPVIP\\SSO\\Identity\\refuse_email_outside_idp' ], $registered[7] ?? null, 'then this check, then the IdP email domain check' );
 		$this->assertSame( [ 'WPVIP\\SSO\\Users\\reapply_roles_on_login', 'WPVIP\\SSO\\Users\\sync_profile_names_on_login' ], $registered[20] ?? null, 'roles, then names, after all of them' );
 	}
 

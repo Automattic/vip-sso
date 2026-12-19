@@ -103,6 +103,37 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		$GLOBALS['__saml_instance'] = false;
 		unset( $GLOBALS['vip_simple_saml_authenticating'] );
 
+		// The two-factor layer's per-request state, the cookie jar its challenge
+		// reads, the Two Factor shim's state and the test knobs (src/two-factor.php).
+		unset(
+			$GLOBALS['vip_sso_2fa_hold'],
+			$GLOBALS['vip_sso_2fa_completing'],
+			$GLOBALS['vip_sso_refused_sessions'],
+			$GLOBALS['vip_sso_cookie_tokens'],
+			$GLOBALS['vip_sso_session_kept'],
+			$GLOBALS['vip_sso_resolving_user'],
+			$GLOBALS['vip_sso_judging_current_user'],
+			$GLOBALS['vip_sso_determine_ran'],
+			$GLOBALS['__wp_core_unresolved'],
+			$GLOBALS['__wp_core_depth'],
+			$GLOBALS['__wp_core_caps_pipeline'],
+			$GLOBALS['__wp_setcookie_fails'],
+			$GLOBALS['__two_factor'],
+			$GLOBALS['__is_ssl'],
+			$GLOBALS['__wp_auth_cookies_sent'],
+			$GLOBALS['__two_factor_no_class']
+		);
+		$_COOKIE  = [];
+		$_POST    = [];
+		$_GET     = [];
+		$_REQUEST = [];
+		unset( $_SERVER['REQUEST_METHOD'] );
+
+		// The upstream redirection shim's URL. SpSigningKeyTest sets it to
+		// sp.example.com and never put it back, which changed the redirect in
+		// LoginChooserTest's byte-identical login form under CI seed 1797600257.
+		unset( $GLOBALS['__saml_redirect_url'] );
+
 		// The role definitions. PreflightTest's throwing-role-lookup case sets
 		// one to an object and several classes add roles without putting the
 		// table back; a class that snapshots the table in setUpBeforeClass()
@@ -112,5 +143,7 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 
 		\WPVIP\SSO\Config\slo_own_keys( true );
 		\WPVIP\SSO\Identity\reset_request_state();
+		\WPVIP\SSO\Idps\reset_request_state();
+		VIP_SSO_Test_Idps::reset_request();
 	}
 }

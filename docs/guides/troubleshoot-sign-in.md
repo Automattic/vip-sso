@@ -187,6 +187,7 @@ The site refused the sign-in because it does not belong to the WordPress account
 Tell the user to contact the site administrator, who can look up the reason in the audit log: an `identity_refused` line whose `user_id` is the account the sign-in matched. It never holds an email address or a NameID. The `reason` field tells which of these applies:
 
 - **`unbound_privileged`:** The account has administrator access and has not been bound to an identity yet. This is expected right after SSO is switched on for an existing administrator. The site administrator runs `wp vip-sso bind <user> --next-sign-in`, and the user signs in again at once. Read more in [Bind existing administrators before enabling SSO](roll-out.md#bind-existing-administrators-before-enabling-sso).
+- **`idp_domain`:** Since 0.18.0, on a site with more than one identity provider: the email domain of the sign-in is not one of the domains of the identity provider that verified it. Add the domain to that identity provider, or have the person use the one that serves it. Read [Email domains](multiple-idps.md#email-domains).
 - **`idp_cert_mismatch`:** The account's binding records the identity provider's signing certificate, and this sign-in was verified by a different one. Most often the identity provider switched certificates and the site was not rotated with `VIP_SAML_IDP_CERT_NEW`. Rebind the person with `wp vip-sso bind <user> --replace --next-sign-in`. Read more in [Rotate the identity provider certificate](certificates.md#rotate-the-identity-provider-certificate).
 - **`identity_mismatch`:** The account is bound to a different identity than the one that signed in. Either another person signed in with the same email address, or the identity provider now sends a different identity for the same person, for example after a change of NameID format or a new application. The site administrator decides which, and rebinds the account with `wp vip-sso bind <user> --replace --next-sign-in` when the person is the owner. Read more in [Change the identity provider](configure-identity-provider.md#change-the-identity-provider).
 - **`identity_mismatch` with `detail` `name_id_format`:** The account holds a binding, and this sign-in carried a transient-format NameID, which changes at every sign-in and can never be the one the account is bound to. The identity provider administrator needs to send the NameID the account was bound with (a persistent or email address NameID). If the person is the right one and the identity provider cannot change, `wp vip-sso unbind <user>` lets the account sign in unbound, with nothing recorded.
@@ -203,6 +204,18 @@ A difference in capital letters, or spaces before or after the address, does not
 
 The browser shows "The sign-in response could not be accepted." The user started a sign-in on a site in a multisite network, and the network's SSO settings do not allow sign-in responses to be forwarded to that site's address. The audit log records a `sign_in_response_refused` line with `error` set to `cross_site_host_refused`. Contact the site administrator, who adds the address to the delegation allowlist. Read more in [Allow sign-ins on network sites](multisite.md#allow-sign-ins-on-network-sites).
 
+### Single sign-on could not be started. Go back and choose again, or contact your administrator.
+
+The site has more than one identity provider, and the sign-in link named one that does not exist, or one that this site does not offer. The page is HTTP 400 and nothing was sent to an identity provider. Tell the person to go back to the site's login page and choose a button there. The site administrator finds a `sign_in_start_refused` line in the audit log with `reason` `idp_unknown` or `idp_not_offered`, and checks the `vip_sso_idp` value in the link that sent the person. The line never holds that value. Read more in [Use more than one identity provider](multiple-idps.md#a-sign-in-is-refused).
+
+### The sign-in response could not be accepted, and the audit log says `idp_unknown`
+
+The organization's identity provider sent a response with an `Issuer` that no identity provider of the site has. Most often the entity ID on the site is different from the one the identity provider sends. The site administrator compares them (`wp vip-sso idp list`) and corrects the entity ID. No certificate is tried for such a response. When the primary identity provider is configured from a metadata document and `VIP_SAML_IDP_ENTITY_ID` is not set, such a response is refused by the primary's own issuer check instead, with another reason.
+
+### This sign-in could not be matched to an account, with the reason `idp_domain`
+
+The site has more than one identity provider, and the email domain of the person does not belong to the identity provider that signed them in. The site administrator adds the domain to that identity provider, or the person signs in with the identity provider that serves their domain. Read more in [Email domains](multiple-idps.md#email-domains).
+
 ### An error or loop on the organization's sign-in page
 
 The organization's sign-in page shows an error, or keeps returning to itself, before the user reaches WordPress. The user's identity provider account most likely does not have access to the WordPress application. Contact the identity provider administrator.
@@ -216,6 +229,22 @@ The user's identity provider groups do not map to the expected WordPress role, o
 ### Your account requires two-factor authentication
 
 This notice appears in WP Admin, with most menus missing, after a user signs in with a WordPress password instead of SSO. The WordPress VIP Platform requires two-factor authentication for administrators who do not sign in through SSO. Either set up two-factor authentication from the user's WordPress profile, or sign in with SSO instead. If the notice appears after an SSO sign-in, contact the site administrator.
+
+### Signed out of a site that forces SSO after an identity provider was removed
+
+On a site that forces SSO and has more than one identity provider, a session that began at an identity provider that was removed, turned off or replaced (another entity ID, or new certificates, under the same key) is refused. The person signs in again through an identity provider the site still has. The audit log has a `session_refused` line with `reason` `idp_not_loaded`. Read more in [Remove an IdP](multiple-idps.md#remove-an-idp).
+
+### Two-factor authentication is required on this site
+
+When the site requires WordPress two-factor authentication after SSO sign-in, a user can see one of these messages. Read more in [SSO and two-factor authentication](two-factor.md#two-factor-after-sso).
+
+- **Two-factor authentication is required on this site and your account has none set up. Ask a site administrator to allow setup.** Your account has no second factor that counts, and the site does not let users set one up on their own. A site administrator can allow setup for you with a setup pass. You then sign in with SSO once, set up an authenticator on your profile, sign out, and sign in again.
+- **Two-factor authentication is required on this site but is not available. Contact the site administrator.** The Two Factor plugin is not available on the site, so every SSO sign-in is refused until it is restored or the requirement is turned off.
+- **This sign-in has expired. Sign in again.** The challenge lasted longer than 10 minutes, was already used, or the browser did not keep its cookie. Start the sign-in again from the login page. A browser that blocks cookies cannot finish the challenge.
+- **Single sign-on is turned off on this site.** The kill switch is on. Read [Kill switch](kill-switch.md).
+- **Set up two-factor authentication to continue.** You can set up a second factor. Select **Continue to set up**. The session lasts one hour, can only change your own two-factor options, and cannot change your password or email address. Sign out and sign in again afterward.
+
+An SSO session that began before the requirement was turned on ends, and the next request starts a new sign-in. That is expected once, when the requirement is turned on.
 
 ### The normal login form appears where SSO used to be
 

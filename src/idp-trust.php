@@ -45,6 +45,11 @@
  * stays guarded anyway, because it becomes live the moment the pin is
  * removed.
  *
+ * The list of additional identity providers (`Idps\OPTION`, 0.18.0) is the
+ * same kind of trust root and is gated on the same two hooks, by the same
+ * rule, compared as a whole (idps_canonical()). It is not in trust_options():
+ * that list is upstream's single-value options, pinned against upstream.
+ *
  * A field that was not submitted at all (a read-only control a browser left
  * out, or a form without it) keeps the stored value silently, and so does a
  * resubmitted value that differs from the stored one only in line endings
@@ -72,6 +77,7 @@
 
 namespace WPVIP\SSO\IdpTrust;
 
+use WPVIP\SSO\Idps;
 use WPVIP\SSO\Security;
 
 use function WPVIP\SSO\config_key_map;
@@ -103,6 +109,9 @@ function bootstrap() {
 	// Network mode saves the SSO Base URL as a network (site) option, which only network administrators reach: blank means the default, never ''.
 	add_filter( 'pre_update_site_option_' . SP_BASE_OPTION, __NAMESPACE__ . '\\pre_update_network_sp_base', PRIORITY, 3 );
 	add_filter( 'pre_add_site_option_' . SP_BASE_OPTION, __NAMESPACE__ . '\\pre_add_network_sp_base', PRIORITY );
+	// The additional identity providers (0.18.0): a trust root a site administrator must never add in per-site mode, by any route.
+	add_filter( 'sanitize_option_' . Idps\OPTION, __NAMESPACE__ . '\\sanitize_idps', PRIORITY );
+	add_filter( 'pre_update_option_' . Idps\OPTION, __NAMESPACE__ . '\\pre_update_idps', PRIORITY, 2 );
 	add_filter( 'sanitize_option_' . OPTION_NAME, __NAMESPACE__ . '\\sanitize_settings', PRIORITY );
 	add_filter( 'pre_update_option_' . OPTION_NAME, __NAMESPACE__ . '\\pre_update_settings', PRIORITY, 2 );
 	add_action( 'admin_init', __NAMESPACE__ . '\\render_read_only', RENDER_PRIORITY );
@@ -119,6 +128,73 @@ function bootstrap() {
  */
 function trust_options() {
 	return array( METADATA_OPTION, SP_BASE_OPTION );
+}
+
+/**
+ * A list of additional identity providers as the gate compares it: its
+ * entries as JSON, '' for no entries (absent, empty, or not a list).
+ *
+ * @param mixed $value Option value.
+ * @return string
+ */
+function idps_canonical( $value ) {
+	$list = is_array( $value ) && isset( $value['idps'] ) && is_array( $value['idps'] ) ? $value['idps'] : array();
+
+	return array() === $list ? '' : (string) wp_json_encode( $list );
+}
+
+/**
+ * Keep or pass a new list of additional identity providers: only
+ * `manage_network_options` changes it in per-site mode. A save that is not a
+ * change, or that left the value out, is kept silently; a change by anyone
+ * else is refused and audited (names only). Covers options.php, REST and any
+ * update_option() or add_option() call.
+ *
+ * @param mixed $value     Value being saved.
+ * @param mixed $old_value Stored value (false when there is none).
+ * @return mixed The value to store.
+ */
+function gate_idps( $value, $old_value ) {
+	if ( ! gated() ) {
+		return $value;
+	}
+
+	$same = idps_canonical( $value ) === idps_canonical( $old_value );
+
+	if ( may_change_trust() ) {
+		if ( ! $same ) {
+			record( 'idp_trust_changed', Idps\OPTION, array( Idps\OPTION ) );
+		}
+
+		return $value;
+	}
+
+	if ( ! $same && null !== $value ) {
+		refuse( Idps\OPTION, array( Idps\OPTION ) );
+	}
+
+	return keep( $old_value );
+}
+
+/**
+ * Filter callback for `sanitize_option_{$option}` of the IdP list (priority 1).
+ *
+ * @param mixed $value Value being saved.
+ * @return mixed
+ */
+function sanitize_idps( $value ) {
+	return gate_idps( $value, get_option( Idps\OPTION ) );
+}
+
+/**
+ * Filter callback for `pre_update_option_{$option}` of the IdP list (priority 1).
+ *
+ * @param mixed $value     Value being saved.
+ * @param mixed $old_value Stored value.
+ * @return mixed
+ */
+function pre_update_idps( $value, $old_value ) {
+	return gate_idps( $value, $old_value );
 }
 
 /**

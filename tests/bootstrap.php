@@ -740,6 +740,9 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 			}
 			return true;
 		}
+		// Core's pre-write filter (update_metadata()), run before the same-value check: the 0.17.0 enrollment
+		// provenance reads the old value here. A non-null answer would short-circuit in core; none does here.
+		apply_filters( 'update_user_metadata', null, $user_id, $key, wp_unslash( $value ), $prev_value );
 		// The raw arguments, for a test that checks what a caller passed.
 		$GLOBALS['__wp_update_user_meta_calls'][] = [ $user_id, $key, $value ];
 		$existed = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
@@ -1098,6 +1101,34 @@ if ( ! function_exists( 'delete_user_meta' ) ) {
 	}
 }
 
+if ( ! function_exists( 'delete_metadata' ) ) {
+	// Like core's delete_metadata() for users: with $delete_all, the key goes from every user's meta, whatever
+	// the value (uninstall.php's use); otherwise it is delete_user_meta() on the one user.
+	function delete_metadata( $meta_type, $object_id, $meta_key, $meta_value = '', $delete_all = false ) {
+		vip_sso_test_record_write( 'delete_metadata' );
+
+		if ( 'user' !== $meta_type ) {
+			return false;
+		}
+
+		if ( ! $delete_all ) {
+			return delete_user_meta( $object_id, $meta_key, $meta_value );
+		}
+
+		$found = false;
+
+		foreach ( array_keys( (array) $GLOBALS['__wp_user_meta'] ) as $user_id ) {
+			if ( array_key_exists( $meta_key, $GLOBALS['__wp_user_meta'][ $user_id ] ) ) {
+				$found = true;
+			}
+
+			unset( $GLOBALS['__wp_user_meta'][ $user_id ][ $meta_key ], $GLOBALS['__wp_user_meta'][ $user_id ][ "\0extra\0" . $meta_key ] );
+		}
+
+		return $found;
+	}
+}
+
 if ( ! function_exists( 'maybe_serialize' ) ) {
 	function maybe_serialize( $data ) {
 		return ( is_array( $data ) || is_object( $data ) ) ? serialize( $data ) : $data;
@@ -1115,6 +1146,7 @@ if ( ! function_exists( 'add_user_meta' ) ) {
 			$fire();
 		}
 		vip_sso_test_point( 'meta:add:' . $key );
+		apply_filters( 'add_user_metadata', null, $user_id, $key, $value, $unique ); // Core's pre-write filter.
 		$exists = array_key_exists( $key, $GLOBALS['__wp_user_meta'][ $user_id ] ?? [] );
 		if ( $unique && $exists ) {
 			return false;
@@ -1516,6 +1548,12 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 		public function get( $token ) {
 			return $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] ?? null;
 		}
+		public function get_all() {
+			return array_values( $GLOBALS['__wp_sessions'][ $this->user_id ] ?? [] );
+		}
+		public function destroy( $token ) {
+			unset( $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] );
+		}
 		public function destroy_all() {
 			$GLOBALS['__wp_sessions'][ $this->user_id ] = [];
 			$GLOBALS['__wp_destroyed_all'][]            = $this->user_id;
@@ -1583,6 +1621,22 @@ require_once __DIR__ . '/shims/telemetry-recorder.php';
 
 if ( ! function_exists( 'get_current_user_id' ) ) {
 	function get_current_user_id() {
+		// A test arms __wp_core_unresolved to behave like core while it resolves the user:
+		// the user is not set yet, so the call runs determine_current_user again.
+		if ( ! empty( $GLOBALS['__wp_core_unresolved'] ) ) {
+			$GLOBALS['__wp_core_depth'] = (int) ( $GLOBALS['__wp_core_depth'] ?? 0 ) + 1;
+
+			if ( $GLOBALS['__wp_core_depth'] > 8 ) {
+				throw new RuntimeException( 'determine_current_user recursion: get_current_user_id() called while the user is unresolved' );
+			}
+
+			try {
+				apply_filters( 'determine_current_user', false );
+			} finally {
+				--$GLOBALS['__wp_core_depth'];
+			}
+		}
+
 		return (int) ( $GLOBALS['__wp_current_user_id'] ?? 0 );
 	}
 }
@@ -1608,10 +1662,18 @@ if ( ! function_exists( 'update_option' ) ) {
 		// A row add_option() wrote is updated in place, as in the database.
 		$blog = $GLOBALS['__wp_current_blog'];
 		if ( isset( $GLOBALS['__wp_option_rows'][ $blog ][ $name ] ) ) {
+			$old = $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['value'];
 			$GLOBALS['__wp_option_rows'][ $blog ][ $name ] = [ 'value' => $value, 'autoload' => $autoload ?? $GLOBALS['__wp_option_rows'][ $blog ][ $name ]['autoload'] ];
+			if ( $old !== $value ) {
+				do_action( "update_option_{$name}", $old, $value, $name ); // Core's post-write action (PA-vip-sso-220).
+			}
 			return true;
 		}
+		$old                              = $GLOBALS['__wp_options'][ $name ] ?? false;
 		$GLOBALS['__wp_options'][ $name ] = $value;
+		if ( $old !== $value ) {
+			do_action( "update_option_{$name}", $old, $value, $name );
+		}
 		return true;
 	}
 }
@@ -1896,6 +1958,9 @@ if ( is_file( dirname( __DIR__ ) . '/src/sp-signing-key.php' ) ) {
 	require_once dirname( __DIR__ ) . '/src/sp-signing-key.php';
 }
 require_once dirname( __DIR__ ) . '/src/security.php';
+require_once __DIR__ . '/shims/two-factor-cookie.php';
+require_once dirname( __DIR__ ) . '/src/two-factor.php';
+require_once dirname( __DIR__ ) . '/src/two-factor-setup.php';
 require_once __DIR__ . '/shims/sign-in-binding-cookie.php';
 require_once dirname( __DIR__ ) . '/src/sign-in-binding.php';
 require_once dirname( __DIR__ ) . '/src/audience-binding.php';
@@ -1903,6 +1968,8 @@ require_once dirname( __DIR__ ) . '/src/covering-signature.php';
 require_once dirname( __DIR__ ) . '/src/sp-metadata.php';
 require_once dirname( __DIR__ ) . '/src/support.php';
 require_once dirname( __DIR__ ) . '/src/identity.php';
+require_once dirname( __DIR__ ) . '/src/idps.php';
+require_once __DIR__ . '/shims/idps-registry.php';
 require_once dirname( __DIR__ ) . '/src/census.php';
 require_once dirname( __DIR__ ) . '/src/login.php';
 require_once __DIR__ . '/shims/upstream-redirection.php';

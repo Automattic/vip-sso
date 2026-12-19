@@ -44,6 +44,13 @@ const LOOKALIKE_IDPS = array(
 		'host'      => 'auth0.localhost',
 		'entity_id' => 'urn:e2e-lookalike.auth0.com',
 	),
+	// Not a vendor: the "wrong key, right issuer" IdP of the 0.18.0 multi-IdP specs. It claims
+	// Keycloak realm vip-e2e's entity ID and signs with its own key, so a response from it
+	// is exactly what an attacker with an IdP of their own can produce (plan 10.2).
+	'spoof'  => array(
+		'host'      => 'spoof.localhost',
+		'entity_id' => 'http://localhost:8091/realms/vip-e2e',
+	),
 );
 
 /** The WordPress instances (service providers): one per IdP, entity ID = home URL with a slash. */
@@ -52,6 +59,7 @@ const LOOKALIKE_SPS = array(
 	'adfs'   => 8211,
 	'google' => 8212,
 	'auth0'  => 8213,
+	'spoof'  => 8107,
 );
 
 /** What a spec may switch for one IdP, and the values each switch accepts. Anything else is refused. */

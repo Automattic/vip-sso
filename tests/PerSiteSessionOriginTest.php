@@ -53,7 +53,12 @@ namespace {
 
 	if ( ! function_exists( 'wp_login_url' ) ) {
 		function wp_login_url( $redirect = '', $force_reauth = false ) {
-			return 'https://a.example.test/wp-login.php?redirect_to=' . rawurlencode( $redirect );
+			// Same dispatch as tests/shims/two-factor-core.php, which may define it first.
+			if ( isset( $GLOBALS['__wp_login_url_override'] ) ) {
+				return ( $GLOBALS['__wp_login_url_override'] )( $redirect, $force_reauth );
+			}
+
+			return 'https://example.com/wp-login.php';
 		}
 	}
 
@@ -76,6 +81,8 @@ namespace {
 			$GLOBALS['__wp_destroyed_all']   = [];
 			$GLOBALS['__wp_redirects']       = [];
 			unset( $GLOBALS['vip_sso_cookie_tokens'], $GLOBALS['vip_sso_refused_sessions'], $GLOBALS['__wp_current_session_destroyed'], $GLOBALS['__wp_cookie_cleared'] );
+			// This file's sign-in URL is site A's, for the tests that read it back.
+			$GLOBALS['__wp_login_url_override'] = static fn( $redirect = '' ) => 'https://a.example.test/wp-login.php?redirect_to=' . rawurlencode( (string) $redirect );
 			// Default request: core's cookie check accepted a cookie carrying TOKEN.
 			$this->cookie( self::TOKEN );
 		}
@@ -90,6 +97,8 @@ namespace {
 		}
 
 		protected function tearDown(): void {
+			unset( $GLOBALS['__wp_login_url_override'] );
+
 			foreach ( [ 'VIP_SAML_KILL_SWITCH', 'VIP_SAML_ALLOW_VIP_SUPPORT' ] as $name ) {
 				putenv( $name );
 				unset( $_ENV[ $name ] );

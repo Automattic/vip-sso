@@ -181,7 +181,8 @@ function config_has_keypair( $config ): bool {
 
 /**
  * The /sso/ action this request is for: the first segment of the `sso` query
- * var, as Config\sp_metadata_response() reads it.
+ * var, as Config\sp_metadata_response() reads it; `login` when it is empty
+ * (`/sso/` alone), as upstream's endpoint() dispatches it.
  *
  * @return string '' when it is not an /sso/ request.
  */
@@ -193,7 +194,8 @@ function request_action(): string {
 		return '';
 	}
 
-	return (string) current( explode( '/', $vars['sso'] ) );
+	// An empty value is the login action, as upstream's endpoint() reads it.
+	return (string) current( explode( '/', '' !== $vars['sso'] ? $vars['sso'] : 'login' ) );
 }
 
 /**

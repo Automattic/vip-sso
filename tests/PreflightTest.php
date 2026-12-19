@@ -185,6 +185,11 @@ class PreflightTest extends TestCase {
 	}
 
 	private function set_custom_sso_callbacks( array $by_priority ): void {
+		$this->set_hook_callbacks( 'wpcom_vip_use_custom_sso', $by_priority );
+	}
+
+	/** Core's registry: $wp_filter[ hook ] is a WP_Hook with public $callbacks. */
+	private function set_hook_callbacks( string $hook, array $by_priority ): void {
 		$callbacks = [];
 
 		foreach ( $by_priority as $priority => $functions ) {
@@ -193,8 +198,7 @@ class PreflightTest extends TestCase {
 			}
 		}
 
-		// Core's registry: $wp_filter[ hook ] is a WP_Hook with public $callbacks.
-		$GLOBALS['wp_filter']['wpcom_vip_use_custom_sso'] = (object) [ 'callbacks' => $callbacks ];
+		$GLOBALS['wp_filter'][ $hook ] = (object) [ 'callbacks' => $callbacks ];
 	}
 
 	/**
@@ -3315,6 +3319,90 @@ class PreflightTest extends TestCase {
 		$this->assertFalse( $check['detail']['narrowing_callback'] );
 	}
 
+	/** The one list the opt-in two-factor step and this check share (0.17.0). */
+	public function test_the_two_factor_api_list_is_the_four_methods_the_step_calls(): void {
+		$this->assertSame( 'Two_Factor_Core', \WPVIP\SSO\Preflight\TWO_FACTOR_CLASS );
+		$this->assertSame(
+			[ 'get_available_providers_for_user', 'get_provider_for_user', 'process_provider', 'maybe_show_last_login_failure_notice' ],
+			\WPVIP\SSO\TwoFactor\REQUIRED_API_METHODS
+		);
+	}
+
+	public function test_two_factor_check_reports_the_step_off_and_keeps_the_pass_message(): void {
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertSame( 'pass', $check['status'] );
+		$this->assertSame( 'The platform two-factor exemption applies to SSO sessions only.', $check['message'], 'off: the message is the 0.16.0 one' );
+		$this->assertFalse( $check['detail']['require_2fa'] );
+		$this->assertSame( 'all', $check['detail']['scope'] );
+		$this->assertSame( 'refuse', $check['detail']['unenrolled'] );
+		$this->assertIsBool( $check['detail']['two_factor_api'] );
+		$this->assertIsArray( $check['detail']['missing_api'] );
+		$this->assertSame( [], $check['detail']['site_filters'] );
+	}
+
+	public function test_two_factor_check_lists_callbacks_on_the_step_filters(): void {
+		// check_two_factor() reads core's registry ($GLOBALS['wp_filter']), which the shim's add_filter() does not fill.
+		$this->set_hook_callbacks( 'vip_sso_two_factor_user_in_scope', [ 12 => [ '__return_true' ] ] );
+		$this->set_hook_callbacks( 'vip_sso_two_factor_accepted_providers', [ 10 => [ '__return_empty_array' ] ] );
+
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertContains( 'vip_sso_two_factor_user_in_scope: __return_true (priority 12)', $check['detail']['site_filters'] );
+		$this->assertContains( 'vip_sso_two_factor_accepted_providers: __return_empty_array (priority 10)', $check['detail']['site_filters'] );
+		$this->assertSame( 'pass', $check['status'], 'listed, not a failure: site code is trusted' );
+	}
+
+	public function test_two_factor_check_fails_when_required_and_two_factor_is_missing(): void {
+		if ( ! function_exists( 'WPVIP\\SSO\\TwoFactor\\required' ) ) {
+			$this->markTestSkipped( 'src/two-factor.php (PA-vip-sso-207) is not loaded.' );
+		}
+
+		if ( ! \WPVIP\SSO\Preflight\two_factor_api_missing() ) {
+			$this->markTestSkipped( 'A Two Factor shim is loaded; the fail path runs where no shim is loaded (TwoFactorUnavailableTest covers the unavailable state in its own process).' );
+		}
+
+		$GLOBALS['__wp_options']['vip_simple_saml_settings'] = [ 'require_2fa' => true ];
+
+		$report = run();
+		$check  = $this->check( $report, 'two_factor' );
+
+		$this->assertSame( 'fail', $check['status'] );
+		$this->assertGreaterThanOrEqual( 1, $report['summary']['fail'] );
+		$this->assertStringContainsString( 'every SSO sign-in is refused', $check['message'] );
+		$this->assertStringContainsString( 'WPVIP_SSO_REQUIRE_2FA', $check['message'], 'the recovery is named' );
+		$this->assertTrue( $check['detail']['require_2fa'] );
+		$this->assertFalse( $check['detail']['two_factor_api'] );
+		$this->assertContains( 'Two_Factor_Core', $check['detail']['missing_api'] );
+		$this->assertFalse( $report['ready'], 'a failing check makes the report not ready' );
+	}
+
+	public function test_two_factor_check_does_not_fail_when_off_and_two_factor_is_missing(): void {
+		if ( ! \WPVIP\SSO\Preflight\two_factor_api_missing() ) {
+			$this->markTestSkipped( 'A Two Factor shim is loaded.' );
+		}
+
+		$check = $this->check( run(), 'two_factor' );
+
+		$this->assertSame( 'pass', $check['status'], 'off: Two Factor is not needed by this plugin' );
+		$this->assertFalse( $check['detail']['two_factor_api'] );
+	}
+
+	/**
+	 * The two_factor check adds no blog switch: the budget on a network stays
+	 * exactly where 0.16.0 left it (Lessons 0.15.2).
+	 */
+	public function test_two_factor_check_makes_no_blog_switch(): void {
+		$GLOBALS['__wp_is_multisite'] = true;
+		$GLOBALS['__wp_blog_stack']   = [];
+		$before                       = $GLOBALS['__wp_switch_count'] ?? 0;
+
+		\WPVIP\SSO\Preflight\check_two_factor();
+
+		$this->assertSame( $before, $GLOBALS['__wp_switch_count'] ?? 0 );
+		$this->assertSame( [], $GLOBALS['__wp_blog_stack'] );
+	}
+
 	// --- dashboard_sync_removed -----------------------------------------
 
 	private const SENTINEL = 'SEKRET-DASH-9f3a-do-not-print';
@@ -4007,6 +4095,7 @@ class PreflightTest extends TestCase {
 				$GLOBALS['__wp_option_reads']       = 0;
 				$GLOBALS['__wp_get_users_calls']    = 0;
 				\WPVIP\SSO\Config\slo_own_keys( true ); // each size is a fresh request
+				\WPVIP\SSO\Idps\reset_request_state(); // the registry's memo too, or the 2nd size skips its reads (V-04b)
 
 				$report = run();
 
@@ -4102,6 +4191,15 @@ class PreflightTest extends TestCase {
 	 */
 	public function test_a_healthy_report_is_byte_identical_to_the_one_before_the_refactors(): void {
 		$golden = $this->golden_report();
+
+		// Added idps, idp_credentials and idp_roles (0.18.0, multiple identity
+		// providers). With no additional identity provider each is a skipped
+		// row; take them out, with the skips they added to the summary, so the
+		// rest of the report is still held to the 7e05ba2 bytes.
+		foreach ( [ 'idps', 'idp_credentials', 'idp_roles' ] as $idp_check ) {
+			$taken = $this->take_check( $golden, $idp_check );
+			$this->assertSame( 'skip', $taken['check']['status'], "{$idp_check} skips on a single-IdP site" );
+		}
 
 		// Added crypto_posture after the fixture was captured
 		// (Chris's ruling, option a): take it out, with the pass it added to
@@ -4212,6 +4310,28 @@ class PreflightTest extends TestCase {
 		$this->assertNotEmpty( $profile['needs'] );
 		$this->assertSame( [], $profile['notes'] );
 		unset( $golden['report']['checks'][ $config_index ]['detail']['idp_profile'] );
+
+		// Added the opt-in two-factor step's detail to the two_factor check
+		// (0.17.0): the message and status are the 0.16.0 ones with the option
+		// off. Assert the new keys, then take them out so the rest of the
+		// report is still held to the 7e05ba2 bytes. This is a deliberate
+		// change to the check, not to the fixture file.
+		$tf_index = array_search( 'two_factor', array_column( $golden['report']['checks'], 'id' ), true );
+		$this->assertIsInt( $tf_index, 'two_factor is in the report' );
+		$tf = $golden['report']['checks'][ $tf_index ]['detail'];
+		$this->assertFalse( $tf['require_2fa'] );
+		$this->assertSame( 'all', $tf['scope'] );
+		$this->assertSame( 'refuse', $tf['unenrolled'] );
+		$this->assertArrayHasKey( 'two_factor_api', $tf );
+		$this->assertSame( [], $tf['site_filters'] );
+		unset(
+			$golden['report']['checks'][ $tf_index ]['detail']['require_2fa'],
+			$golden['report']['checks'][ $tf_index ]['detail']['scope'],
+			$golden['report']['checks'][ $tf_index ]['detail']['unenrolled'],
+			$golden['report']['checks'][ $tf_index ]['detail']['two_factor_api'],
+			$golden['report']['checks'][ $tf_index ]['detail']['missing_api'],
+			$golden['report']['checks'][ $tf_index ]['detail']['site_filters']
+		);
 
 		$actual = (string) json_encode( $golden, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
 
@@ -4895,7 +5015,7 @@ class PreflightTest extends TestCase {
 
 		$ids = array_column( $report['checks'], 'id' );
 		$this->assertSame( array_search( 'signature_policy', $ids, true ) + 1, array_search( 'crypto_posture', $ids, true ), 'directly after signature_policy' );
-		$this->assertCount( 19, CHECK_IDS );
+		$this->assertCount( 22, CHECK_IDS );
 	}
 
 	public static function sha1_settings(): array {

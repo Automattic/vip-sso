@@ -501,6 +501,8 @@ class VIP_SSO_Test_Store_Wpdb {
 			$kind = 'drop';
 		} elseif ( preg_match( "/^SELECT user_id FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key IN \\(((?:'(?:[^'\\\\]|\\\\.)*'(?:, )?){200})\\) AND meta_value REGEXP '((?:[^'\\\\]|\\\\.)*)' LIMIT (\\d+)$/", $sql, $m ) ) {
 			$kind = 'role_holders';
+		} elseif ( preg_match( "/^SELECT 1 FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key = '((?:[^'\\\\]|\\\\.)*)' AND meta_value = '((?:[^'\\\\]|\\\\.)*)' LIMIT 1$/", $sql, $m ) ) {
+			$kind = 'meta_holder';
 		} else {
 			throw new LogicException( 'wpdb-store shim: unrecognized statement: ' . $sql );
 		}
@@ -527,6 +529,35 @@ class VIP_SSO_Test_Store_Wpdb {
 			}
 
 			return array_map( 'strval', array_slice( $this->role_holder_rows( $m[2], $m[3] ), 0, (int) $m[4] ) );
+		}
+
+		if ( 'meta_holder' === $kind ) {
+			if ( $m[1] !== $this->usermeta ) {
+				throw new LogicException( 'wpdb-store shim: statement on the wrong table: ' . $sql );
+			}
+
+			if ( ! $this->usermeta_meta_key_index ) {
+				$this->index_missing_hit = true;
+				return false;
+			}
+
+			// One row at most (LIMIT 1): an account whose meta under the key has the value (a case-insensitive match, as the column's collation).
+			$key    = stripslashes( $m[2] );
+			$value  = stripslashes( $m[3] );
+			$result = array();
+
+			$this->at( 'store:meta_holder' );
+
+			foreach ( (array) ( $GLOBALS['__wp_user_meta'] ?? array() ) as $meta ) {
+				if ( isset( $meta[ $key ] ) && is_string( $meta[ $key ] ) && 0 === strcasecmp( $meta[ $key ], $value ) ) {
+					$result = array( '1' );
+					break;
+				}
+			}
+
+			$this->at( 'store:meta_holder:after' );
+
+			return $result;
 		}
 
 		if ( 'show' === $kind ) {

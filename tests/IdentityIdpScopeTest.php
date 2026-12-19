@@ -576,6 +576,7 @@ class IdentityIdpScopeTest extends TestCase {
 		// The victim's own browser, carrying a session that recorded this NameID.
 		$GLOBALS['__wp_current_user_id']  = 7;
 		$GLOBALS['__wp_session_token']    = 'tok-a';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['tok-a'] = true; // The cookie core validated for this request (RT-P-01).
 		$GLOBALS['__wp_sessions'][7]['tok-a'] = [ 'vip_saml' => true, 'vip_saml_name_id' => self::VICTIM, 'vip_saml_name_id_format' => self::EMAIL_FORMAT ];
 		$xml = '<samlp:LogoutRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r1" Version="2.0" IssueInstant="2026-01-01T00:00:00Z"><saml:Issuer>' . self::IDP_B . '</saml:Issuer><saml:NameID Format="' . self::EMAIL_FORMAT . '">' . self::VICTIM . '</saml:NameID></samlp:LogoutRequest>';
 
@@ -648,6 +649,7 @@ class IdentityIdpScopeTest extends TestCase {
 		// The Super Admin's own browser, on a password session.
 		$GLOBALS['__wp_current_user_id'] = 9;
 		$GLOBALS['__wp_session_token']   = 'pw';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['pw'] = true; // The cookie core validated for this request (RT-P-01).
 		$xml                             = self::redirect_logout_xml( self::IDP_B, self::PW_ADMIN );
 
 		$log = self::audit_log_of( function () use ( $xml ) {
@@ -665,6 +667,7 @@ class IdentityIdpScopeTest extends TestCase {
 		$GLOBALS['__wp_current_blog']    = 2;
 		$GLOBALS['__wp_current_user_id'] = 9;
 		$GLOBALS['__wp_session_token']   = 'saml-2';
+		$GLOBALS['vip_sso_cookie_tokens'][ $GLOBALS['__wp_current_user_id'] ]['saml-2'] = true; // The cookie core validated for this request (RT-P-01).
 		$xml                             = self::redirect_logout_xml( self::IDP_B, self::PW_ADMIN );
 
 		self::audit_log_of( function () use ( $xml ) {
@@ -830,6 +833,81 @@ class IdentityIdpScopeTest extends TestCase {
 		$this->assertArrayNotHasKey( 'idp_unrecorded_count', $check['detail'] );
 	}
 
+	/** Store one additional IdP (brand-b) for the current site, and forget what the registry memoized. */
+	private function with_additional_idp(): string {
+		VIP_SSO_Test_Idps::store( [ VIP_SSO_Test_Idps::entry( 'brand-b' ) ] );
+		\WPVIP\SSO\Idps\reset_request_state();
+
+		return VIP_SSO_Test_Idps::entity_id( 'brand-b' );
+	}
+
+	private function without_additional_idp(): void {
+		unset( $GLOBALS['__wp_options']['vip_sso_idps'] );
+		\WPVIP\SSO\Idps\reset_request_state();
+	}
+
+	/** Item 2 of the 0.18.0 fix batch: a second IdP on one config does not make an unrecorded binding "no IdP": it is the primary's. */
+	public function test_preflight_does_not_warn_about_an_unrecorded_binding_when_a_second_idp_shares_the_config(): void {
+		try {
+			$this->with_additional_idp();
+			$this->user( 7, self::VICTIM, [ 'administrator' ] );
+			write_binding( 7, name_id_hash( self::VICTIM, self::EMAIL_FORMAT ), 'operator' );
+
+			$check = check_identity_binding( [] );
+
+			$this->assertArrayNotHasKey( 'idp_unrecorded_count', $check['detail'] );
+			$this->assertStringNotContainsString( 'record no identity provider', $check['message'] );
+			$this->assertSame( 0, $check['detail']['idp_unloaded_count'] );
+		} finally {
+			$this->without_additional_idp();
+		}
+	}
+
+	/** The idp_unloaded_count path: accounts bound to an IdP this site no longer loads. */
+	public function test_preflight_counts_and_names_administrators_bound_to_an_idp_that_is_not_loaded(): void {
+		try {
+			$loaded = $this->with_additional_idp();
+
+			$this->user( 7, self::VICTIM, [ 'administrator' ] );
+			$this->user( 8, 'admin2@corp.example', [ 'administrator' ] );
+			$this->user( 9, 'admin3@corp.example', [ 'administrator' ] );
+			$this->user( 10, 'admin4@corp.example', [ 'administrator' ] );
+			write_binding( 7, name_id_hash( self::VICTIM, self::EMAIL_FORMAT ), 'operator', false, self::IDP_B ); // Not loaded.
+			write_binding( 8, name_id_hash( 'admin2@corp.example', self::EMAIL_FORMAT ), 'operator', false, $loaded ); // Loaded additional IdP.
+			write_binding( 9, name_id_hash( 'admin3@corp.example', self::EMAIL_FORMAT ), 'operator' ); // The primary's (none recorded).
+			write_binding( 10, name_id_hash( 'admin4@corp.example', self::EMAIL_FORMAT ), 'operator', false, 'https://removed.example/entity' ); // Not loaded.
+
+			$check = check_identity_binding( [] );
+
+			$this->assertSame( 'warn', $check['status'] );
+			$this->assertSame( 2, $check['detail']['idp_unloaded_count'] );
+			$this->assertStringContainsString( '2 administrator-level account(s) are bound to an identity provider this site no longer loads', $check['message'] );
+			$this->assertStringContainsString( 'IDs: 7, 10.', $check['message'] );
+			$this->assertStringContainsString( 'wp vip-sso bind <user> --replace --next-sign-in --idp=<key>', $check['message'], 'Docs bug 4: without --idp the bind targets the primary.' );
+			$this->assertMatchesRegularExpression( '/Loaded keys: primary, [a-z0-9-]+\./', $check['message'] );
+			$this->assertStringNotContainsString( self::IDP_B, $check['message'], 'IDs only, never an entity ID' );
+		} finally {
+			$this->without_additional_idp();
+		}
+	}
+
+	/** A rejected stored entry also turns the count on, and a site with no additional IdP at all adds nothing. */
+	public function test_the_unloaded_count_is_reported_for_a_rejected_entry_and_absent_without_any_idp_list(): void {
+		try {
+			$this->user( 7, self::VICTIM, [ 'administrator' ] );
+			write_binding( 7, name_id_hash( self::VICTIM, self::EMAIL_FORMAT ), 'operator' );
+
+			$this->assertArrayNotHasKey( 'idp_unloaded_count', check_identity_binding( [] )['detail'], 'no list: the report is unchanged' );
+
+			VIP_SSO_Test_Idps::store( [ array( 'key' => 'NOPE' ) ] );
+			\WPVIP\SSO\Idps\reset_request_state();
+
+			$this->assertSame( 0, check_identity_binding( [] )['detail']['idp_unloaded_count'] );
+		} finally {
+			$this->without_additional_idp();
+		}
+	}
+
 	// --- CLI ---------------------------------------------------------------------------
 
 	/** Run a CLI command; return what it printed and whether it ended in error(). */
@@ -903,6 +981,21 @@ class IdentityIdpScopeTest extends TestCase {
 		}
 	}
 
+	/** Verify 0.18.0 r2 R2-02: a primary whose entity ID nothing can name still owns the accounts recorded under entity IDs nobody claims. */
+	public function test_cli_bindings_idp_primary_includes_the_accounts_of_an_unnameable_primary(): void {
+		$this->per_site_network();
+		$this->user( 10, 'a1@corp.example', [ 'administrator' ] );
+		$this->user( 11, 'a2@corp.example', [ 'administrator' ] );
+		write_binding( 10, name_id_hash( 'a1@corp.example', self::EMAIL_FORMAT ), 'operator', false, 'https://filter-primary.corp.example/realm' );
+		write_binding( 11, name_id_hash( 'a2@corp.example', self::EMAIL_FORMAT ), 'operator' );
+
+		$run = $this->run_command( static function () {
+			( new \WPVIP\SSO\CLI() )->bindings( [], [ 'status' => 'all', 'idp' => 'primary', 'format' => 'json' ] );
+		} );
+
+		$this->assertSame( [ 10, 11 ], array_map( 'intval', array_column( $run['out'][0][2], 'ID' ) ) );
+	}
+
 	public function test_cli_bindings_shows_the_bound_idp_and_unbind_clears_it(): void {
 		$this->per_site_network();
 		$this->user( 10, 'a1@corp.example', [ 'administrator' ] );
@@ -915,8 +1008,10 @@ class IdentityIdpScopeTest extends TestCase {
 		} );
 
 		$rows = array_column( $run['out'][0][2], null, 'ID' );
-		$this->assertSame( 'https://[redacted]', $rows[10]['idp'], 'userinfo never printed' );
+		$this->assertSame( 'https://[redacted]', $rows[10]['entity_id'], 'userinfo never printed' );
+		$this->assertSame( '-', $rows[11]['entity_id'], 'none recorded' );
 		$this->assertSame( '-', $rows[11]['idp'], 'none recorded' );
+		$this->assertSame( 'primary', $rows[10]['idp'], 'the key --idp filters by, not the entity ID' );
 		$this->assertStringNotContainsString( 'secret', $run['text'] );
 
 		$this->run_command( static function () {

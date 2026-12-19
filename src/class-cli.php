@@ -1,7 +1,8 @@
 <?php
 /**
- * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`, and the
- * account-binding commands `bind`, `unbind` and `bindings`.
+ * WP-CLI diagnostics: `wp vip-sso status` and `wp vip-sso preflight`, the
+ * account-binding commands `bind`, `unbind` and `bindings`, and (0.17.0) the
+ * `wp vip-sso two-factor` commands (Two_Factor_CLI, src/class-two-factor-cli.php).
  *
  * Prints configuration state without ever printing secrets. Useful over
  * `vip cli` when a customer says "SSO is broken" and you need to know in
@@ -41,6 +42,7 @@ class CLI {
 		$config = $built['config'];
 		$valid  = null !== $built['settings'];
 		$error  = $built['error'];
+		$two    = Preflight\two_factor_state();
 
 		$rows = array(
 			array(
@@ -94,6 +96,24 @@ class CLI {
 				'key'   => 'identity_binding',
 				'value' => Abilities\identity_binding_label(),
 			),
+			// The opt-in two-factor step after SAML sign-in, from the same
+			// builder the status ability reads (Preflight\two_factor_state()).
+			array(
+				'key'   => 'require_2fa',
+				'value' => $two['required'] ? 'yes' : 'no',
+			),
+			array(
+				'key'   => 'two_factor_scope',
+				'value' => $two['scope'],
+			),
+			array(
+				'key'   => 'two_factor_unenrolled',
+				'value' => $two['unenrolled'],
+			),
+			array(
+				'key'   => 'two_factor_available',
+				'value' => $two['available'] ? 'yes' : 'no',
+			),
 			// The metadata endpoint answers 503 while the kill switch is on. The row says so in place of the URL
 			// (QA-050-5): "(kill switch on)" did not say what a request to it gets.
 			array(
@@ -101,6 +121,27 @@ class CLI {
 				'value' => $kill ? '(answers 503 while the kill switch is on)' : Abilities\metadata_url(),
 			),
 		);
+
+		// Additional identity providers: the count loaded and the entries that
+		// were not, with the reason, as preflight's `idps` check says it. Rows
+		// appear only when the registry holds something, so a single-IdP
+		// report is what it was.
+		if ( array() !== Idps\stored() || array() !== Idps\rejected() ) {
+			$rejected = array();
+
+			foreach ( Idps\rejected() as $name => $reason ) {
+				$rejected[] = $name . ': ' . $reason;
+			}
+
+			$rows[] = array(
+				'key'   => 'idps_loaded',
+				'value' => (string) count( Idps\all() ),
+			);
+			$rows[] = array(
+				'key'   => 'idps_rejected',
+				'value' => array() === $rejected ? '0' : count( $rejected ) . ' (' . implode( ', ', $rejected ) . ')',
+			);
+		}
 
 		// Values can carry text a filter supplied (an
 		// entity ID, an error message): no terminal escapes or
@@ -519,9 +560,19 @@ class CLI {
 	 * certificate fingerprint are cleared with it; the person's next sign-in
 	 * records them again.
 	 *
+	 * [--idp=<key>]
+	 * : With several identity providers on this site or network, the one the
+	 * binding or approval belongs to (`primary`, or an additional provider's
+	 * key). Default: the primary. The NameID Format default and the subject
+	 * attributes are that provider's. An account is bound through one provider
+	 * at a time: to move one to another provider, approve it there with
+	 * --replace --next-sign-in --idp=<key>; only a sign-in verified by that
+	 * provider can use the approval.
+	 *
 	 * ## EXAMPLES
 	 *
 	 *     wp vip-sso bind 12 --next-sign-in
+	 *     wp vip-sso bind 12 --replace --next-sign-in --idp=brand-b
 	 *     wp vip-sso bind 12 --name-id=7c1f0a2e-5d4b-4e1a-9a52-0d5c1e3a9b10 --format=urn:oasis:names:tc:SAML:2.0:nameid-format:persistent
 	 *     printf %s 'person@corp.example' | wp vip-sso bind 12 --name-id=-
 	 *     wp vip-sso bind 12 --name-id=k3j2h1g@gatech.edu --subject-attribute=urn:oasis:names:tc:SAML:attribute:pairwise-id
@@ -553,6 +604,7 @@ class CLI {
 			WP_CLI::error( '--format applies only with --name-id.' );
 		}
 
+		$idp_key      = $this->idp_key( $assoc_args );
 		$by_attribute = array_key_exists( 'subject-attribute', $assoc_args );
 
 		if ( $by_attribute && ! $has_id ) {
@@ -586,8 +638,9 @@ class CLI {
 		$hash = '';
 
 		if ( $has_id ) {
-			$attribute = $by_attribute ? $this->subject_attribute( $assoc_args['subject-attribute'] ) : '';
-			$format    = $by_attribute ? '' : $this->bind_format( $assoc_args );
+			// The IdP's own NameID Format default and subject attribute, never the primary's.
+			$attribute = $by_attribute ? $this->as_idp( $idp_key, fn() => $this->subject_attribute( $assoc_args['subject-attribute'] ) ) : '';
+			$format    = $by_attribute ? '' : $this->as_idp( $idp_key, fn() => $this->bind_format( $assoc_args ) );
 			$name      = $assoc_args['name-id'];
 
 			if ( '-' === $name ) {
@@ -637,10 +690,10 @@ class CLI {
 			WP_CLI::warning( 'Identity binding is off (VIP_SAML_IDENTITY_BINDING): the binding is stored but not enforced until the setting is removed or changed.' );
 		}
 
-		// The IdP configured for this site, as a sign-in here would verify it.
-		$idp = Identity\verified_idp();
+		// The IdP configured for this site, as a sign-in here would verify it: the primary's, or the named additional IdP's.
+		$idp = Idps\PRIMARY === $idp_key ? Identity\verified_idp() : (string) Idps\all()[ $idp_key ]['entity_id'];
 
-		if ( '' === $idp && Identity\idp_scoped() ) {
+		if ( '' === $idp && Identity\per_site_mode() ) {
 			WP_CLI::error( 'This site has no identity provider configured, so the binding cannot record which one it belongs to. Run the command with --url for the site whose identity provider the person signs in through.' );
 		}
 
@@ -827,10 +880,13 @@ class CLI {
 	 * could re-point a binding: review these), or pending (an unexpired
 	 * `bind --next-sign-in` approval). Prints the account ID, roles, status,
 	 * source and dates, never an email address, login or NameID, and always the
-	 * true count. The idp column is the entityId of the identity provider the
-	 * binding was made under, or - when none is recorded (a binding written
-	 * before 0.8.0: with per-site SSO configs an administrator-level account
-	 * with none cannot sign in until it is bound again). The cert column is the
+	 * true count. The idp column is the key of the identity provider the
+	 * binding was made under (`primary`, or an additional provider's key, the
+	 * value --idp takes), `removed:<key>` when that provider is no longer loaded
+	 * (never `primary`), or - when none is recorded (a binding written before 0.8.0: with per-site
+	 * SSO configs an administrator-level account with none cannot sign in until
+	 * it is bound again). The entity_id column is that provider's entity ID,
+	 * redacted, or - when none is recorded. The cert column is the
 	 * first 12 characters of the SHA-256 fingerprint of the identity provider
 	 * signing certificate the binding was made under, or - when none is
 	 * recorded yet (the person's next sign-in records it).
@@ -843,6 +899,11 @@ class CLI {
 	 * ---
 	 * default: unbound
 	 * ---
+	 *
+	 * [--idp=<key>]
+	 * : Only accounts bound through this identity provider (`primary`, or an
+	 * additional provider's key). An account with no provider recorded is the
+	 * primary's.
 	 *
 	 * [--limit=<n>]
 	 * : Rows to print, 1 to 1000. The count and ids formats ignore it.
@@ -872,6 +933,7 @@ class CLI {
 		$status = (string) ( $assoc_args['status'] ?? 'unbound' );
 		$format = (string) ( $assoc_args['format'] ?? 'table' );
 		$limit  = (string) ( $assoc_args['limit'] ?? '100' );
+		$idp    = array_key_exists( 'idp', $assoc_args ) ? $this->idp_key( $assoc_args ) : '';
 
 		// Validated here rather than with a docblock `options:` list, whose
 		// own error does not say which values are accepted.
@@ -894,7 +956,7 @@ class CLI {
 		$matching = array();
 
 		foreach ( $overview as $id => $row ) {
-			if ( $this->status_matches( $row, $status ) ) {
+			if ( $this->status_matches( $row, $status ) && ( '' === $idp || ( '' === $row['idp'] ? Idps\PRIMARY : Identity\loaded_idp_key( $row['idp'] ) ) === $idp ) ) {
 				$matching[] = $id;
 			}
 		}
@@ -946,13 +1008,14 @@ class CLI {
 					'source'        => '' === $row['source'] ? '-' : $row['source'],
 					'bound_at'      => $row['at'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['at'] ) : '-',
 					'pending_until' => $row['pending_until'] > 0 ? gmdate( 'Y-m-d\TH:i:s\Z', $row['pending_until'] ) : '-',
-					'idp'           => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
+					'idp'           => '' === $row['idp'] ? '-' : $this->idp_column( $row['idp'] ),
+					'entity_id'     => '' === $row['idp'] ? '-' : $this->idp_label( $row['idp'] ),
 					'cert'          => '' === $row['cert'] ? '-' : substr( $row['cert'], 0, Identity\CERT_SHORT_LENGTH ) . ( $row['cert_count'] > 1 ? ' (+' . ( $row['cert_count'] - 1 ) . ')' : '' ),
 				)
 			);
 		}
 
-		WP_CLI\Utils\format_items( $format, $items, array( 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'cert' ) );
+		WP_CLI\Utils\format_items( $format, $items, array( 'ID', 'roles', 'status', 'source', 'bound_at', 'pending_until', 'idp', 'entity_id', 'cert' ) );
 
 		if ( 'table' === $format ) {
 			WP_CLI::log(
@@ -965,6 +1028,62 @@ class CLI {
 				)
 			);
 		}
+	}
+
+	/**
+	 * The `idp` column of `bindings`: the key --idp filters by, for the entity
+	 * ID a binding recorded.
+	 *
+	 * @param string $idp entityId.
+	 * @return string The key, or `removed:<key>` when no loaded identity provider has it (`removed` when the key
+	 *                is not remembered). `primary` for an entity ID nobody claims only while the primary's own entity ID is
+	 *                unknown (a filter supplies its metadata), never for a remembered removed one (Identity\loaded_idp_key()).
+	 */
+	private function idp_column( $idp ) {
+		$key = Identity\loaded_idp_key( $idp );
+
+		if ( '' !== $key ) {
+			return Preflight\terminal_safe( $key );
+		}
+
+		$removed = Identity\removed_idp_key( $idp );
+
+		return '' === $removed ? 'removed' : 'removed:' . Preflight\terminal_safe( $removed );
+	}
+
+	/**
+	 * The identity provider key a command names with --idp, validated against
+	 * the registry; `primary` when it is not given. Ends the command on one
+	 * that is not loaded here, naming the keys that are.
+	 *
+	 * @param array $assoc_args Options.
+	 * @return string
+	 */
+	private function idp_key( array $assoc_args ) {
+		if ( ! array_key_exists( 'idp', $assoc_args ) ) {
+			return Idps\PRIMARY;
+		}
+
+		$key = $assoc_args['idp'];
+		$all = Idps\all();
+
+		if ( ! is_string( $key ) || 1 !== preg_match( Idps\KEY_PATTERN, $key ) || ! isset( $all[ $key ] ) ) {
+			WP_CLI::error( sprintf( 'Invalid --idp. Use one of: %s.', implode( ', ', array_map( 'strval', array_keys( $all ) ) ) ) );
+		}
+
+		return $key;
+	}
+
+	/**
+	 * Run a callback with an identity provider answering as the active one
+	 * (its NameID Format, attributes and the rest of its own settings).
+	 *
+	 * @param string   $key Key from idp_key().
+	 * @param callable $callback Callback.
+	 * @return mixed
+	 */
+	private function as_idp( $key, callable $callback ) {
+		return Idps\PRIMARY === $key ? $callback() : Idps\with_idp( $key, $callback );
 	}
 
 	/**

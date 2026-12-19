@@ -93,6 +93,9 @@ class VipSsoIntegration extends Integration {
 		'reject_unsolicited'         => 'VIP_SAML_REJECT_UNSOLICITED',
 		'refuse_jetpack_user_tokens' => 'VIP_SAML_REFUSE_JETPACK_USER_TOKENS',
 		'subject_attribute'          => 'VIP_SAML_SUBJECT_ATTRIBUTE',
+		'require_2fa'                => 'VIP_SAML_REQUIRE_2FA',
+		'two_factor_scope'           => 'VIP_SAML_2FA_SCOPE',
+		'two_factor_unenrolled'      => 'VIP_SAML_2FA_UNENROLLED',
 	);
 
 	public function is_loaded(): bool {
