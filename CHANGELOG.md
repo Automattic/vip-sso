@@ -13,7 +13,7 @@ Release size: 6 tickets (PA-vip-sso-221 to 226). Product code: 9 files under `sr
 - **One refusal text for every two-factor refusal.** "Two-factor authentication is required on this site and this sign-in could not be completed. Contact the site administrator." It no longer says whether the account has a factor (RT-P-06), and Two Factor being unavailable shows the same text. The audit reason is unchanged. (PA-vip-sso-222)
 - **"Setup allowed" shows only after a real grant.** The notice is a one-use flash stored for the person who granted the pass (user meta `_vip_sso_2fa_setup_flash`, five minutes at most); `?vip_sso_2fa_setup=granted` alone shows nothing. (PA-vip-sso-222)
 - **Additional identity providers must use a certificate with a strong key.** A signing certificate with an RSA key under 2048 bits, an elliptic curve key under 256 bits or a DSA key is refused. The identity providers screen refuses the save and names the minimum, and an entry set in code or already stored is not loaded (reason `cert_key`). The `idp_credentials` preflight check fails with the entry's key and the reason. The primary identity provider is not affected. (PA-vip-sso-224, red-team VAL-K1)
-- **The entity ID check sees primary metadata supplied through `wpsimplesaml_idp_metadata_xml`.** An additional identity provider can no longer reuse an entity ID that a filter callback supplies as the primary's, at save, at load and in preflight. (PA-vip-sso-224)
+- **The entity ID check sees primary metadata supplied through `wpsimplesaml_idp_metadata_xml`.** An additional identity provider can no longer reuse an entity ID that a filter callback supplies as the primary's, at save, at load and in preflight. The filter is read only in that check, through the plugin's metadata slot (no extra blog switch), never while the primary's record is built. (PA-vip-sso-224)
 - **The unlocked bound-identity-provider registry write reads from the primary first.** The write that runs without the registry lock now reads the registry fresh from the primary database first, as the locked path does, so it can no longer write a stale copy over another request's change. (PA-vip-sso-226, verify R4-02)
 
 ### Fixed
@@ -40,7 +40,7 @@ Release size: 6 tickets (PA-vip-sso-221 to 226). Product code: 9 files under `sr
 ### Known issues
 
 - **An elliptic curve certificate passes the key size floor, but php-saml does not verify ECDSA signatures** (a known limit since before 0.18.0), so an additional identity provider that signs with ECDSA still fails every sign-in.
-- **The stale-binding warning looks at the first 5000 bindings only.** It says so in `detail.stale_bindings_truncated`.
+- **The stale-binding warning looks at up to 5000 bindings only.** It says so in `detail.stale_bindings_truncated`.
 - **No new red-team pass.** This patch goes through the release verification, not a new adversarial review. The last red-team audit is still `e06a1ec` (0.18.0).
 - **Unchanged from 0.18.0 and 0.17.0:** the known issues below, except those fixed here: the key size floor (VAL-K1), the certificate fingerprints, the unlocked registry write (R4-02), the `VIP_SAML_REJECT_UNSOLICITED` preflight warning, the filter-metadata entity ID collision, the empty role map help text and the refusal text that said whether a user has a factor.
 

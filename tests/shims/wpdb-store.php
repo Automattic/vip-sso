@@ -503,7 +503,7 @@ class VIP_SSO_Test_Store_Wpdb {
 			$kind = 'role_holders';
 		} elseif ( preg_match( "/^SELECT 1 FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key = '((?:[^'\\\\]|\\\\.)*)' AND meta_value = '((?:[^'\\\\]|\\\\.)*)' LIMIT 1$/", $sql, $m ) ) {
 			$kind = 'meta_holder';
-		} elseif ( preg_match( "/^SELECT COUNT\\(\\*\\) AS scanned, COALESCE\\( SUM\\( INSTR\\( '((?:[^'\\\\]|\\\\.)*)', CONCAT\\( CHAR\\(10\\), t\\.meta_value, CHAR\\(10\\) \\) \\) = 0 \\), 0 \\) AS outside FROM \\( SELECT meta_value FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key = '((?:[^'\\\\]|\\\\.)*)' ORDER BY umeta_id LIMIT (\\d+) \\) AS t$/", $sql, $m ) ) {
+		} elseif ( preg_match( "/^SELECT COUNT\\(\\*\\) AS scanned, COALESCE\\( SUM\\( INSTR\\( '((?:[^'\\\\]|\\\\.)*)', CONCAT\\( CHAR\\(10\\), t\\.meta_value, CHAR\\(10\\) \\) \\) = 0 \\), 0 \\) AS outside FROM \\( SELECT meta_value FROM `(\\w+)` FORCE INDEX \\(meta_key\\) WHERE meta_key = '((?:[^'\\\\]|\\\\.)*)' LIMIT (\\d+) \\) AS t$/", $sql, $m ) ) {
 			$kind = 'meta_outside';
 		} else {
 			throw new LogicException( 'wpdb-store shim: unrecognized statement: ' . $sql );
@@ -573,7 +573,7 @@ class VIP_SSO_Test_Store_Wpdb {
 				return false;
 			}
 
-			// The derived table: the first LIMIT rows of the key in umeta_id order (here, the order the harness lists them); the outer part counts them and those whose value is not a line of the list (a case-insensitive match, as the column's collation).
+			// The derived table: up to LIMIT rows of the key (here, in the order the harness lists them); the outer part counts them and those whose value is not a line of the list (a case-insensitive match, as the column's collation).
 			$list    = stripslashes( $m[1] );
 			$key     = stripslashes( $m[3] );
 			$scanned = 0;

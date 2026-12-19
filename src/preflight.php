@@ -58,6 +58,7 @@ use function WPVIP\SSO\Identity\per_site_mode;
 use function WPVIP\SSO\Identity\unloaded_bound_idps;
 use function WPVIP\SSO\Idps\all as idps_all;
 use function WPVIP\SSO\Idps\primary as idps_primary;
+use function WPVIP\SSO\Idps\primary_filter_entity_ids as idps_primary_filter_entity_ids;
 use function WPVIP\SSO\Idps\rejected as idps_rejected;
 use function WPVIP\SSO\Idps\source as idps_source;
 use function WPVIP\SSO\Idps\stored as idps_stored;
@@ -3751,9 +3752,9 @@ function two_factor_recovery_text() {
 
 	// An unrecognized value is ignored: the requirement then comes from the
 	// saved Settings option, and from the default (off) when none is saved.
-	$raw = null === $source ? null : \WPVIP\SSO\env( 'VIP_SAML_REQUIRE_2FA' );
+	$raw = null === $source ? null : env( 'VIP_SAML_REQUIRE_2FA' );
 
-	if ( null !== $raw && null === \WPVIP\SSO\parse_flag( $raw ) ) {
+	if ( null !== $raw && null === parse_flag( $raw ) ) {
 		return sprintf(
 			'correct or remove the invalid value in %s (it is not a recognized on or off value, so it is ignored and the site falls back to the Settings screen option, whose default is off), or %s',
 			$source,
@@ -3985,7 +3986,7 @@ function check_idps() {
 	// in its metadata) takes the primary's responses by Issuer and fails them on
 	// signature. The registry refuses it at load when enabled; a disabled one
 	// would collide the moment it is enabled, so it is named here too.
-	$primary_ids = (array) ( idps_primary()['entity_ids'] ?? array() );
+	$primary_ids = array_merge( (array) ( idps_primary()['entity_ids'] ?? array() ), idps_primary_filter_entity_ids() );
 
 	foreach ( $stored as $entry ) {
 		if ( in_array( $entry['entity_id'], $primary_ids, true ) ) {

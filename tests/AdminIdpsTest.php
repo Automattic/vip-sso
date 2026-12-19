@@ -879,11 +879,14 @@ class AdminIdpsTest extends TestCase {
 		return array( 'RSA 1024' => array( 'rsa1024' ), 'EC P-224' => array( 'ec224' ), 'DSA' => array( 'dsa' ) );
 	}
 
-	public function test_a_certificate_with_an_rsa_2048_or_p256_key_is_saved(): void {
-		foreach ( array( 'rsa2048', 'ec256' ) as $kind ) {
-			$this->assertStringContainsString( 'vip_sso_idp_result=saved', $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( $kind ) ) ) ) );
-			$this->assertSame( array( 'brand-b' ), $this->stored_keys() );
-		}
+	/** @dataProvider strong_keys */
+	public function test_a_certificate_with_an_rsa_2048_or_p256_key_is_saved( string $kind ): void {
+		$this->assertStringContainsString( 'vip_sso_idp_result=saved', $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( $kind ) ) ) ) );
+		$this->assertSame( array( 'brand-b' ), $this->stored_keys() );
+	}
+
+	public static function strong_keys(): array {
+		return array( 'RSA 2048' => array( 'rsa2048' ), 'EC P-256' => array( 'ec256' ) );
 	}
 
 	public function test_the_page_shows_each_certificates_fingerprint_and_expiry_in_a_table_with_headers(): void {

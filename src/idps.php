@@ -245,7 +245,7 @@ function build( array $raw_list, $source ) {
 
 		if ( $seen[ 'key:' . $entry['key'] ] > 1 ) {
 			$reason = 'key_duplicate';
-		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || in_array( $entry['entity_id'], $primary['entity_ids'], true ) ) {
+		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || in_array( $entry['entity_id'], array_merge( $primary['entity_ids'], primary_filter_entity_ids() ), true ) ) {
 			$reason = 'entity_id_duplicate';
 		} elseif ( array() !== array_filter( $entry['email_domains'], $shared ) ) {
 			$reason = 'domain_overlap';
@@ -378,7 +378,8 @@ function primary() {
  * IdPs gives every one of them, so none can be reused. `primary()['entity_id']`
  * stays '' for a metadata-only primary: response selection and binding still
  * treat it as unknown, as before. Metadata another plugin supplies through the
- * `wpsimplesaml_idp_metadata_xml` filter is read too, through the filter chain.
+ * `wpsimplesaml_idp_metadata_xml` filter is not read here (it would run a filter
+ * while the primary record is built): see primary_filter_entity_ids().
  *
  * @param string $configured The constant or environment entity ID ('' when unset).
  * @return string[]
@@ -399,18 +400,21 @@ function primary_entity_ids( $configured ) {
 			\WPVIP\SSO\Config\stored_idp_metadata(),
 		);
 
-		// What the filter chain returns for the primary (a site callback's document included):
-		// a primary frame keeps the plugin's own callbacks from answering for an additional IdP.
-		$memo['stack'][] = array( 'key' => PRIMARY );
-
-		try {
-			$docs[] = apply_filters( 'wpsimplesaml_idp_metadata_xml', '' );
-		} finally {
-			array_pop( $memo['stack'] );
-		}
 	} finally {
 		$memo['reading_primary'] = false;
 	}
+
+	return entities_of( $docs );
+}
+
+/**
+ * The IdP entities of metadata documents, trimmed, each once.
+ *
+ * @param array $docs Metadata XML documents (non-strings are skipped).
+ * @return string[]
+ */
+function entities_of( array $docs ) {
+	$ids = array();
 
 	foreach ( $docs as $doc ) {
 		foreach ( is_string( $doc ) && '' !== trim( $doc ) ? (array) \WPVIP\SSO\Config\metadata_idp_entities( $doc ) : array() as $entity ) {
@@ -421,6 +425,41 @@ function primary_entity_ids( $configured ) {
 	}
 
 	return array_values( array_unique( $ids ) );
+}
+
+/**
+ * The entity IDs a `wpsimplesaml_idp_metadata_xml` callback supplies for the
+ * primary (another plugin's or a site's metadata), for the collision checks
+ * only: the save path, the load-time conflict check and preflight. Read
+ * through the plugin's metadata slot (the direct paste-box reader, so a
+ * multisite makes no blog switch, R6-01), with a primary frame so the plugin's
+ * own callbacks do not answer for an additional IdP. Never called while the
+ * primary record is built (V1-01). A static guard returns nothing while
+ * re-entered, so a callback that reaches the registry cannot recurse.
+ * Empty when the primary has a configured entity ID.
+ *
+ * @return string[]
+ */
+function primary_filter_entity_ids() {
+	static $reading = false;
+
+	if ( $reading || '' !== primary()['entity_id'] ) {
+		return array();
+	}
+
+	$memo    = &memo();
+	$reading = true;
+
+	$memo['stack'][] = array( 'key' => PRIMARY );
+
+	try {
+		$doc = \WPVIP\SSO\Config\apply_filters_with_direct_paste_box( 'wpsimplesaml_idp_metadata_xml', '' );
+	} finally {
+		array_pop( $memo['stack'] );
+		$reading = false;
+	}
+
+	return entities_of( array( $doc ) );
 }
 
 /**

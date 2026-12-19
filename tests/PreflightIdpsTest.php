@@ -363,6 +363,29 @@ class PreflightIdpsTest extends TestCase {
 	public function test_the_role_map_help_says_roles_are_not_managed_when_the_switch_is_off_and_keeps_the_text_when_it_is_on(): void {
 		$GLOBALS['__wp_is_multisite'] = false;
 
+		require_once dirname( __DIR__ ) . '/src/admin-idps.php';
+
+		// The form's core helpers, as AdminIdpsTest stands them in (same dispatch, so either file may load first).
+		foreach ( array(
+			'wp_nonce_field' => static function ( $action ) {
+				echo '<input type="hidden" name="_wpnonce" value="good-' . htmlspecialchars( $action, ENT_QUOTES ) . '" />';
+			},
+			'submit_button'  => static function ( $text ) {
+				echo '<p class="submit"><button type="submit" class="button button-primary">' . htmlspecialchars( $text, ENT_QUOTES ) . '</button></p>';
+			},
+			'checked'        => static function ( $checked, $current = true, $display = true ) {
+				return (string) $checked === (string) $current ? " checked='checked'" : '';
+			},
+			'admin_url'      => static fn( $path = '' ) => 'https://example.test/wp-admin/' . $path,
+			'esc_textarea'   => static fn( $text ) => htmlspecialchars( (string) $text, ENT_QUOTES ),
+		) as $name => $body ) {
+			if ( ! function_exists( $name ) ) {
+				eval( 'function ' . $name . '( ...$args ) { return ( $GLOBALS["__test_fn"]["' . $name . '"] )( ...$args ); }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- test-only stand-ins for core functions the harness lacks.
+			}
+
+			$GLOBALS['__test_fn'][ $name ] = $body;
+		}
+
 		$render = static function (): string {
 			ob_start();
 			\WPVIP\SSO\AdminIdps\render_form( array(), null, 0 );
@@ -414,7 +437,7 @@ class PreflightIdpsTest extends TestCase {
 
 		$this->assertCount( 1, $statements, 'one statement, not one per account or per IdP' );
 		$this->assertStringContainsString( 'FORCE INDEX (meta_key)', $statements[0] );
-		$this->assertStringEndsWith( ' ORDER BY umeta_id LIMIT ' . \WPVIP\SSO\Preflight\STALE_BINDING_SCAN . ' ) AS t', $statements[0], 'the rows examined are bounded inside the derived table, not only the rows returned' );
+		$this->assertStringEndsWith( ' LIMIT ' . \WPVIP\SSO\Preflight\STALE_BINDING_SCAN . ' ) AS t', $statements[0], 'the rows examined are bounded inside the derived table, not only the rows returned' );
 		$this->assertSame( 2, $check['detail']['stale_bindings_scanned'] );
 		$this->assertArrayNotHasKey( 'stale_bindings_truncated', $check['detail'] );
 	}
@@ -429,7 +452,7 @@ class PreflightIdpsTest extends TestCase {
 		$statements = array_values( array_filter( $GLOBALS['wpdb']->queries, static fn( $sql ) => str_contains( $sql, 'INSTR(' ) ) );
 
 		$this->assertCount( 1, $statements );
-		$this->assertMatchesRegularExpression( '/FROM \( SELECT meta_value FROM `wp_usermeta` FORCE INDEX \(meta_key\) WHERE meta_key = \'[^\']+\' ORDER BY umeta_id LIMIT 5000 \) AS t$/', $statements[0] );
+		$this->assertMatchesRegularExpression( '/FROM \( SELECT meta_value FROM `wp_usermeta` FORCE INDEX \(meta_key\) WHERE meta_key = \'[^\']+\' LIMIT 5000 \) AS t$/', $statements[0] );
 		$this->assertSame( 5000, \WPVIP\SSO\Preflight\STALE_BINDING_SCAN );
 	}
 

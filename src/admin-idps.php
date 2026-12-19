@@ -533,7 +533,7 @@ function conflict( array $entry, array $others, $adding ) {
 	}
 
 	$claimed = array_diff( $primary['email_domains'], array( '*' ) );
-	$ids     = $primary['entity_ids'];
+	$ids     = array_merge( $primary['entity_ids'], Idps\primary_filter_entity_ids() );
 
 	foreach ( array_filter( $others, static fn( $item ) => $item['enabled'] ) as $item ) {
 		$ids[]   = $item['entity_id'];

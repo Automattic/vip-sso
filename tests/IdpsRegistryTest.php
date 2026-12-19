@@ -562,7 +562,45 @@ class IdpsRegistryTest extends TestCase {
 
 			$this->assertSame( array( 'primary', 'brand-c' ), array_keys( Idps\all() ) );
 			$this->assertSame( 'entity_id_duplicate', Idps\rejected()['brand-b'] );
-			$this->assertSame( array( self::META_ENTITY ), Idps\primary()['entity_ids'] );
+			$this->assertSame( array(), Idps\primary()['entity_ids'], 'the primary record never runs the filter (V1-01)' );
+			$this->assertSame( array( self::META_ENTITY ), Idps\primary_filter_entity_ids() );
+		} finally {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
+			Idps\reset_request_state();
+		}
+	}
+
+	/** V1-01: a callback on the metadata filter that reaches the registry does not recurse, and primary() never runs the filter. */
+	public function test_a_metadata_callback_that_reads_the_primary_does_not_recurse(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+
+		$calls = 0;
+
+		add_filter(
+			'wpsimplesaml_idp_metadata_xml',
+			function ( $xml ) use ( &$calls ) {
+				++$calls;
+				Idps\primary();
+
+				return $xml;
+			},
+			10
+		);
+		Idps\reset_request_state();
+
+		try {
+			Idps\primary();
+			$this->assertSame( 0, $calls, 'building the primary record never runs the filter' );
+
+			Idps\primary_filter_entity_ids();
+			$this->assertSame( 1, $calls, 'the collision check runs it once, and a callback that reads the primary does not run it again' );
+
+			VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b' ) ) );
+			Idps\reset_request_state();
+			$calls = 0;
+
+			Idps\all();
+			$this->assertLessThanOrEqual( 1, $calls, 'the load-time check runs it at most once' );
 		} finally {
 			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
 			Idps\reset_request_state();
