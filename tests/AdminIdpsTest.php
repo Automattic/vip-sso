@@ -356,6 +356,19 @@ class AdminIdpsTest extends TestCase {
 		$this->assertStringNotContainsString( 'Typed label', $this->page(), 'The kept values are shown once.' );
 	}
 
+	/** Red team 0.18.3 PR-183-03: the refused-form stash is a site transient, so it is bound to the site that refused it, as the flash is. */
+	public function test_the_refused_form_stash_belongs_to_the_site_that_refused_it(): void {
+		$this->post( 'handle_save', $this->form( array( 'vip_sso_idp_sso_url' => 'http://idp.example.test/sso', 'vip_sso_idp_label' => 'Typed label' ) ) );
+		$_GET = array( 'vip_sso_idp_result' => 'refused' );
+
+		$GLOBALS['__wp_current_blog'] = 3;
+		$this->assertStringNotContainsString( 'Typed label', $this->page(), 'another site of the network gets no pre-filled form' );
+
+		$GLOBALS['__wp_current_blog'] = 2;
+		$this->assertStringContainsString( 'value="Typed label"', $this->page(), 'the site that refused it still has it' );
+		$this->assertStringNotContainsString( 'Typed label', $this->page(), 'and only once' );
+	}
+
 	// ---- private keys ----
 
 	/** @dataProvider key_fields */

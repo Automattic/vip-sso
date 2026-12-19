@@ -400,6 +400,7 @@ function refuse_save( $verb, array $values, $original, $reason, $field, $detail 
 			'reason'   => $reason,
 			'field'    => $field,
 			'detail'   => $detail,
+			'site'     => (int) get_current_blog_id(),
 		),
 		5 * MINUTE_IN_SECONDS
 	);
@@ -742,14 +743,21 @@ function render() {
 	$code   = 'code' === Idps\source();
 	$stored = Idps\stored();
 	$result = query_arg( 'vip_sso_idp_result' );
-	$stash  = 'refused' === $result ? get_site_transient( 'vip_sso_idp_form_' . (int) get_current_user_id() ) : false;
-	$stash  = is_array( $stash ) ? $stash : array();
 	$remove = query_arg( 'remove' );
+
+	// The refused form's values, bound to the site that refused them as the flash is: a site transient
+	// is network-wide, so another site neither shows nor takes them (red team 0.18.3, PR-183-03).
+	$stash = get_site_transient( 'vip_sso_idp_form_' . (int) get_current_user_id() );
+	$stash = is_array( $stash ) && (int) ( $stash['site'] ?? 0 ) === (int) get_current_blog_id() ? $stash : array();
 
 	$flash = get_site_transient( WARN_TRANSIENT . (int) get_current_user_id() );
 	$flash = is_array( $flash ) && (int) ( $flash['site'] ?? 0 ) === (int) get_current_blog_id() ? $flash : array();
 
-	delete_site_transient( 'vip_sso_idp_form_' . (int) get_current_user_id() );
+	if ( array() !== $stash ) {
+		delete_site_transient( 'vip_sso_idp_form_' . (int) get_current_user_id() );
+	}
+
+	$stash = 'refused' === $result ? $stash : array();
 
 	// Taken here, on the site it was made for, whatever the address says; it shows only when the address
 	// names the result it was made for, so the address alone shows no notice.
