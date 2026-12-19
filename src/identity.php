@@ -1165,8 +1165,8 @@ const BOUND_LOCK_TRIES = 5;
  * and the unbind recheck) still writes from a fresh read right before the
  * write (a missed IdP would reopen PR-01, so remembering wins over waiting);
  * the caller that forgets or refreshes an entry does nothing, which keeps the
- * IdP remembered. Once the lock is held, reads go to the primary on VIP
- * (Store\reads_to_primary()), so the fresh read is current.
+ * IdP remembered. With or without the lock, the fresh read goes to the primary
+ * on VIP (Store\reads_to_primary()), so it is current.
  *
  * @param callable $apply    function ( array $fresh ): ?array.
  * @param bool     $unlocked Whether to write without the lock when it cannot be had.
@@ -1195,9 +1195,8 @@ function update_bound_idp_registry( callable $apply, $unlocked ) {
 	}
 
 	try {
-		if ( $token > 0 ) {
-			\WPVIP\SSO\Store\reads_to_primary();
-		}
+		// Locked or not, a write starts from the primary: a replica read could hand back a stale copy that the write then puts over a lock holder's change.
+		\WPVIP\SSO\Store\reads_to_primary();
 
 		$fresh = bound_idp_registry( true );
 		$next  = $apply( $fresh );
