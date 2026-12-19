@@ -105,7 +105,7 @@ The **SSO identity providers** screen lists each additional IdP's signing certif
 
 An additional IdP's certificate must have an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits. A DSA key, or any other key type, is refused. The screen refuses the save and names the minimum. In code (`VIP_SAML_IDPS`, `VIP_SSO_CONFIG` or `WPVIP_SSO_IDPS`) the entry is not loaded, the audit log records `config_value_ignored` with the reason `cert_key`, and the `idp_credentials` check of `wp vip-sso preflight` fails with the IdP's key and the reason. An entry already stored with a key below the floor is not loaded either, and the screen names it. A certificate that cannot be read is refused with the reason `certs`.
 
-The primary IdP's certificate is not subject to this floor. An elliptic curve certificate passes the floor, but php-saml does not verify ECDSA signatures, so an IdP that signs with ECDSA fails every sign-in. Use an RSA signing key.
+The primary IdP's certificate is not subject to this floor. An elliptic curve certificate passes the floor, but php-saml does not verify ECDSA signatures, so an IdP that signs with ECDSA fails every sign-in. Use an RSA signing key. Since 0.18.2 the screen saves an entry with an elliptic curve certificate and shows a warning that every sign-in through it will fail, and `wp vip-sso preflight` warns the same way in `idp_credentials` (additional IdPs) and `idp_certificate` (the primary). It is a warning, not a refusal, because the key passes the floor.
 
 ### Limits
 

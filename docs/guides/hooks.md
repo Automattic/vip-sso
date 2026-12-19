@@ -36,6 +36,7 @@ VIP SSO adds a small set of WordPress filters and one action for developers, and
 | [`vip_sso_sign_in_idp`](#vip_sso_sign_in_idp) | Choose the identity provider for a sign-in start that names none (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#the-vip_sso_sign_in_idp-filter) |
 | [`vip_sso_idp_choice_needed`](#vip_sso_idp_choice_needed) | Action: a sign-in start named no identity provider and nothing chose one (since 0.18.0). | [Use more than one identity provider](multiple-idps.md#the-login-screen-and-the-chooser) |
 | [`vip_sso_two_factor_accepted_providers`](#vip_sso_two_factor_accepted_providers) | Change which Two Factor providers count as a second factor after SSO sign-in. | [SSO and two-factor authentication](two-factor.md#which-second-factors-count) |
+| [`vip_sso_2fa_secret_metas`](#vip_sso_2fa_secret_metas) | Name the user meta that holds a provider's secret, so replacing it resets the provider's trust (per-site mode). | [SSO and two-factor authentication](two-factor.md#which-second-factors-count) |
 | [`vip_sso_two_factor_user_in_scope`](#vip_sso_two_factor_user_in_scope) | Change which users who have no second factor must have one to sign in. | [SSO and two-factor authentication](two-factor.md#who-is-asked-for-a-code) |
 | [`vip_sso_two_factor_setup_pass_hours`](#vip_sso_two_factor_setup_pass_hours) | Change how long a setup pass lasts. | [SSO and two-factor authentication](two-factor.md#allow-setup-for-one-user) |
 | [`vip_sso_two_factor_passed`](#vip_sso_two_factor_passed) | Action: a user passed the second factor after SSO sign-in. | [SSO and two-factor authentication](two-factor.md#how-it-works) |
@@ -370,6 +371,19 @@ apply_filters( 'vip_sso_two_factor_accepted_providers', string[] $keys, WP_User 
 - **Result:** keys that are not available for this user are dropped from what you return, so a callback can remove a provider or add one the user has, never invent one. A user left with no key counts as having no second factor, and the unenrolled rules apply.
 - **Example:** `add_filter( 'vip_sso_two_factor_accepted_providers', fn( $keys ) => array_diff( $keys, array( 'Two_Factor_Backup_Codes' ) ) );` to stop backup codes counting as a factor on their own.
 - **Security notes:** Email is left out by default because the code goes to a mailbox that is often the same account an attacker already holds. A callback that adds `Two_Factor_Email` back accepts that. Site code on this filter decides who is protected, so the `two_factor` check of `wp vip-sso preflight` lists its callbacks in `detail.site_filters`.
+
+### vip_sso_2fa_secret_metas
+
+```php
+apply_filters( 'vip_sso_2fa_secret_metas', array $metas ): array
+```
+
+- **Default:** the user meta keys of the secrets VIP SSO already watches, each mapped to its Two Factor provider key: `_two_factor_totp_key` (`Two_Factor_Totp`), `_two_factor_backup_codes` (`Two_Factor_Backup_Codes`), `_two_factor_fido_u2f_registered_key` (`Two_Factor_FIDO_U2F`) and `_vip_two_factor_phone` (`Two_Factor_SMS`, the VIP Platform's SMS provider).
+- **When it runs:** on every write or delete of user meta, on a network in per-site mode, to decide whether the meta holds a provider's secret.
+- **Parameters:** `$metas` (array) maps a user meta key to a provider key. Entries that are not a non-empty string pair are dropped.
+- **Result:** replacing the secret of an enabled provider named here is a new enrollment of it: the trust the old secret had on a `refuse` site is reset and one `two_factor_secret_changed` audit line is written.
+- **Example:** `add_filter( 'vip_sso_2fa_secret_metas', fn( $metas ) => $metas + array( '_acme_phone' => 'Acme_Provider' ) );`
+- **Security notes:** a provider that counts as a factor and is not mapped here keeps its trust when its secret changes, so `wp vip-sso preflight` warns about it. Site code on this filter is trusted and listed in `detail.site_filters` of the `two_factor` check.
 
 ### vip_sso_two_factor_user_in_scope
 

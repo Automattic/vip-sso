@@ -80,6 +80,72 @@ const MAX_ATTEMPTS = 5;
 const ENABLED_PROVIDERS_META = '_two_factor_enabled_providers';
 
 /**
+ * The user meta that holds each provider's secret, mapped to the provider key
+ * (Two Factor 0.14.2: providers/class-two-factor-totp.php:18 SECRET_META_KEY,
+ * class-two-factor-backup-codes.php:22 BACKUP_CODES_META_KEY,
+ * class-two-factor-fido-u2f.php:29 REGISTERED_KEY_USER_META_KEY). A change of
+ * one of these is a new enrollment of that provider (note_secret_write()):
+ * Two Factor's REST setup routes replace a secret without touching the
+ * enabled list (PA-vip-sso-227).
+ */
+const SECRET_METAS = array(
+	'_two_factor_totp_key'                => 'Two_Factor_Totp',
+	'_two_factor_backup_codes'            => 'Two_Factor_Backup_Codes',
+	'_two_factor_fido_u2f_registered_key' => 'Two_Factor_FIDO_U2F',
+	// The VIP Platform's SMS provider: the phone number is the secret, and a profile save replaces it
+	// (wpcom-vip-two-factor/sms-provider.php:20 PHONE_META_KEY on class Two_Factor_SMS, :18).
+	'_vip_two_factor_phone'               => 'Two_Factor_SMS',
+);
+
+/**
+ * The secret meta to provider map in force: SECRET_METAS, then the
+ * `vip_sso_2fa_secret_metas` filter, so a site that loads another provider
+ * names the user meta that holds its secret. Entries that are not a non-empty
+ * string pair are dropped. Site code is trusted.
+ *
+ * @return array<string,string> Meta key => provider key.
+ */
+function secret_metas() {
+	/**
+	 * Map more providers' secret user meta, so replacing the secret is a new enrollment of that provider (per-site mode).
+	 *
+	 * @param array<string,string> $metas Meta key => Two Factor provider key.
+	 */
+	$metas = apply_filters( 'vip_sso_2fa_secret_metas', SECRET_METAS );
+	$out   = array();
+
+	foreach ( (array) $metas as $meta => $provider ) {
+		if ( is_string( $meta ) && '' !== $meta && is_string( $provider ) && '' !== $provider ) {
+			$out[ $meta ] = $provider;
+		}
+	}
+
+	return $out;
+}
+
+/**
+ * The providers that would count as a factor on a per-site network that have no
+ * secret meta mapped (secret_metas()): a replaced secret of such a provider keeps
+ * the trust the old one had. Empty unless two-factor is required in per-site
+ * mode, or when Two Factor cannot list its providers. Reads no database.
+ *
+ * @return string[]
+ */
+function unmapped_secret_providers() {
+	if ( ! tracks_enrollment() || ! required() || ! available() || ! is_callable( array( 'Two_Factor_Core', 'get_providers' ) ) ) {
+		return array();
+	}
+
+	try {
+		$keys = array_map( 'strval', array_keys( (array) \Two_Factor_Core::get_providers() ) );
+	} catch ( \Throwable $e ) {
+		return array();
+	}
+
+	return array_values( array_diff( $keys, EXCLUDED_PROVIDERS, array_values( secret_metas() ) ) );
+}
+
+/**
  * Per-site factor trust (per-site mode only): network-wide user meta, one row
  * per provider: array( provider, sites, since ). `sites` are the site IDs that
  * trust the provider, `since` is when it was last enabled. A provider with no
@@ -96,6 +162,15 @@ const REQUIRED_SINCE_OPTION = 'vip_sso_2fa_required_since';
  * constant, VIP_SSO_CONFIG or environment variable is stamped on the next request (PA-vip-sso-221).
  */
 const REQUIREMENT_FINGERPRINT_OPTION = 'vip_sso_2fa_requirement_fp';
+
+/** Fingerprint prefix: the requirement was read as off from a non-settings source at the time that follows, and the turn-on time is being kept. */
+const REQUIREMENT_OFF_PENDING = 'off@';
+
+/** Seconds a constant, VIP_SSO_CONFIG key or environment variable must read the requirement as off, without a break, before the turn-on time is cleared. */
+const REQUIREMENT_OFF_GRACE = 86400;
+
+/** Most sites of a user stamped before a new factor is dated (stamp_sibling_requirements()). */
+const SIBLING_SYNC_MAX_SITES = 100;
 
 /** Session keys this feature owns. */
 const SESSION_COMPLETE  = 'vip_saml_2fa';
@@ -124,6 +199,9 @@ function bootstrap() {
 	add_action( 'login_form_' . CHALLENGE_ACTION, __NAMESPACE__ . '\\handle_challenge' );
 	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
 	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
+	add_filter( 'update_user_metadata', __NAMESPACE__ . '\\note_secret_write', 10, 5 );
+	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_secret_write', 10, 5 );
+	add_filter( 'delete_user_metadata', __NAMESPACE__ . '\\note_secret_delete', 10, 5 );
 	// First thing on every request kind (front end, admin, cron, CLI, REST), before any sign-in can read the time.
 	add_action( 'init', __NAMESPACE__ . '\\sync_requirement', 0 );
 	add_action( 'add_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_added', 10, 2 );
@@ -978,21 +1056,28 @@ function rate_limit_wait( $user ) {
 }
 
 /**
- * The wait message shown in the challenge's alert region.
+ * The wait message shown in the challenge's alert region. It names a band, not
+ * the seconds: Two Factor's per-user delay grows with the user's recent wrong
+ * codes, and whoever holds a challenge should not read that count off it.
  *
  * @param int $seconds Seconds to wait.
  * @return string
  */
 function rate_limit_message( $seconds ) {
+	$seconds = (int) $seconds;
+
+	if ( $seconds <= 60 ) {
+		$wait = __( 'a minute', 'vip-sso' );
+	} elseif ( $seconds <= 300 ) {
+		$wait = __( 'a few minutes', 'vip-sso' );
+	} else {
+		$wait = __( 'several minutes', 'vip-sso' );
+	}
+
 	return sprintf(
-		/* translators: %d: seconds to wait before the next code. */
-		_n(
-			'Too many attempts in a short time. Your code was not checked. Wait %d second, then enter a code again.',
-			'Too many attempts in a short time. Your code was not checked. Wait %d seconds, then enter a code again.',
-			(int) $seconds,
-			'vip-sso'
-		),
-		(int) $seconds
+		/* translators: %s: how long to wait, such as "a minute" or "a few minutes". */
+		__( 'Too many attempts in a short time. Your code was not checked. Wait %s, then enter a code again.', 'vip-sso' ),
+		$wait
 	);
 }
 
@@ -1325,10 +1410,12 @@ function tracking_trust() {
  * the requirement on in `enroll` mode does not start it, and neither does
  * leaving `refuse` and coming back: the time is the moment `required()` and
  * `unenrolled_mode() === 'refuse'` last became true together. It is recorded
- * and cleared when the effective requirement changes, whatever the source: the
- * settings screen on save (note_requirement_change()), and a constant,
- * VIP_SSO_CONFIG key or environment variable on the next request of any kind
- * (sync_requirement(), PA-vip-sso-221). This is a plain read and never
+ * when the effective requirement turns on, whatever the source: the settings
+ * screen on save (note_requirement_change(), which also clears it at once), and
+ * a constant, VIP_SSO_CONFIG key or environment variable on the next request of
+ * any kind (sync_requirement(), PA-vip-sso-221), or before a factor is dated on
+ * a sibling (stamp_sibling_requirements()). A non-settings source that reads the
+ * requirement off clears it only after 24 hours of continuous off (PA-vip-sso-228). This is a plain read and never
  * writes: a time first recorded during someone's own sign-in would land after
  * a factor they enrolled on a weaker sibling. A missing time (a failed write)
  * reads as 0, so no row-bearing provider counts here until it is recorded.
@@ -1343,20 +1430,42 @@ function required_since() {
 
 /**
  * The effective requirement state for the fingerprint: `refuse` when this
- * site is required and in `refuse` mode, else `off`.
+ * site is required and in `refuse` mode, `enroll` when it is required and lets
+ * people without a factor set one up, else `off`.
  *
  * @return string
  */
 function requirement_state() {
-	return ( required() && 'refuse' === unenrolled_mode() ) ? 'refuse' : 'off';
+	if ( ! required() ) {
+		return 'off';
+	}
+
+	return 'refuse' === unenrolled_mode() ? 'refuse' : 'enroll';
 }
 
 /**
- * Record or clear the turn-on time when the effective requirement differs
- * from the one last recorded (per-site mode only). One autoloaded read on an
+ * Record or move the turn-on time when the effective requirement differs from
+ * the one last recorded (per-site mode only). One autoloaded read on an
  * unchanged request and no write. The time is written first and the
- * fingerprint second, so a failed write is retried on the next request;
- * add_option never overwrites, so a racing request cannot move the time.
+ * fingerprint second, so a failed write is retried on the next request; the
+ * time is only ever added when no row exists (stamp_required_since()), so a
+ * racing request or a stale cache cannot move it.
+ *
+ * The `enroll` state is its own: a site that requires two-factor but lets
+ * people without a factor enroll clears the time at once and records
+ * `enroll`, and the move back to `refuse` stamps a new time, after every
+ * factor enrolled in between, so those factors count (PR-182-04). Only the
+ * settings screen (`$force`, a save by an administrator) and `enroll` clear the
+ * time at once. A constant, VIP_SSO_CONFIG key or environment variable that
+ * reads the requirement as off keeps the time and records when it was first
+ * seen off, in the fingerprint (`off@<time>`, audit line
+ * `two_factor_requirement_off_pending`); the time is cleared only after
+ * REQUIREMENT_OFF_GRACE seconds of continuous off. Reading it as `refuse`
+ * again inside that window keeps the original time, so one request on an old
+ * container, a rolling deploy or a request-dependent source cannot move the
+ * time past a factor enrolled on a weaker sibling (PA-vip-sso-228, PR-181-03).
+ * The pending time rides in the autoloaded fingerprint, so an ordinary request
+ * still reads one option.
  *
  * @param bool $force Judge and write whatever the fingerprint says (a settings save).
  */
@@ -1365,23 +1474,144 @@ function sync_requirement( $force = false ) {
 		return;
 	}
 
-	$state = requirement_state();
+	$state       = requirement_state();
+	$fingerprint = (string) get_option( REQUIREMENT_FINGERPRINT_OPTION, '' );
 
-	if ( true !== $force && get_option( REQUIREMENT_FINGERPRINT_OPTION, '' ) === $state ) {
+	if ( true !== $force && $fingerprint === $state ) {
 		return;
 	}
 
-	if ( 'refuse' === $state ) {
-		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
+	$off_since = off_since_in( $fingerprint );
 
-		if ( (int) get_option( REQUIRED_SINCE_OPTION, 0 ) < 1 ) {
+	if ( 'refuse' === $state ) {
+		if ( ! stamp_required_since() ) {
 			return; // Not recorded: retry on the next request; trust stays closed meanwhile.
 		}
-	} else {
+
+		$next = 'refuse';
+	} elseif ( 'enroll' === $state ) {
+		// A site that lets people enroll holds no turn-on time: it keeps trust on first use, so the
+		// factors enrolled while it is in `enroll` mode must be older than the time `refuse` stamps
+		// when the site goes back (PR-182-04). An `off` flap keeps the time (PR-181-03); this does not.
 		delete_option( REQUIRED_SINCE_OPTION );
+		$next = 'enroll';
+	} elseif ( true === $force ) {
+		// A save of the settings screen: an administrator's decision, cleared at once.
+		delete_option( REQUIRED_SINCE_OPTION );
+		$next = 'off';
+	} elseif ( $off_since > 0 ) {
+		if ( time() - $off_since < REQUIREMENT_OFF_GRACE ) {
+			return; // Still inside the window: the time stays, no write.
+		}
+
+		delete_option( REQUIRED_SINCE_OPTION );
+		$next = 'off';
+	} elseif ( required_since() > 0 ) {
+		$next = REQUIREMENT_OFF_PENDING . time();
+
+		log_event( 'two_factor_requirement_off_pending', array( 'site_id' => (int) get_current_blog_id() ) );
+	} else {
+		$next = 'off';
 	}
 
-	update_option( REQUIREMENT_FINGERPRINT_OPTION, $state, true );
+	update_option( REQUIREMENT_FINGERPRINT_OPTION, $next, true );
+}
+
+/**
+ * The time a fingerprint says the requirement was first seen off, 0 when it
+ * does not say so.
+ *
+ * @param string $fingerprint Stored fingerprint.
+ * @return int
+ */
+function off_since_in( $fingerprint ) {
+	if ( 0 !== strpos( $fingerprint, REQUIREMENT_OFF_PENDING ) ) {
+		return 0;
+	}
+
+	return max( 0, (int) substr( $fingerprint, strlen( REQUIREMENT_OFF_PENDING ) ) );
+}
+
+/**
+ * Make sure this site has a turn-on time, never moving one that exists. The
+ * row is read fresh first: add_option() trusts the `notoptions` cache and, on
+ * a stale entry, goes on to INSERT ... ON DUPLICATE KEY UPDATE over the stored
+ * value (PA-vip-sso-228, PR-181-04). So the cache entries for the name are
+ * dropped, the row is read, and add_option() runs only when the read finds no
+ * valid time. Runs on a change only, never on an ordinary request.
+ *
+ * @return bool True when a valid time is stored.
+ */
+function stamp_required_since() {
+	$notoptions = wp_cache_get( 'notoptions', 'options' );
+
+	if ( is_array( $notoptions ) && isset( $notoptions[ REQUIRED_SINCE_OPTION ] ) ) {
+		unset( $notoptions[ REQUIRED_SINCE_OPTION ] );
+		wp_cache_set( 'notoptions', $notoptions, 'options' );
+	}
+
+	wp_cache_delete( REQUIRED_SINCE_OPTION, 'options' );
+
+	if ( (int) get_option( REQUIRED_SINCE_OPTION, 0 ) < 1 ) {
+		add_option( REQUIRED_SINCE_OPTION, time(), '', 'no' );
+	}
+
+	return (int) get_option( REQUIRED_SINCE_OPTION, 0 ) > 0;
+}
+
+/**
+ * Stamp a pending requirement change on the other sites before a new factor is
+ * dated, so a change made by a constant or environment variable that no request
+ * has reached yet is recorded before the factor's `since`, not after it
+ * (PA-vip-sso-228, PR-181-02). Called from note_enrollment() when a provider is
+ * added and from note_secret_write() when a secret is replaced.
+ *
+ * A sibling is only ever stamped: when it reads `refuse` through this request's
+ * code and its fingerprint does not say so, its turn-on time is recorded. It is
+ * never written `off` or `enroll` and its time is never cleared from here,
+ * because a switched blog changes options, not loaded code or constants: a
+ * requirement that comes from the site's own code reads as off here, and its own
+ * requests judge that (PR-182-03). The sites are the user's memberships first,
+ * then the other sites of the network (a site the user has not signed in to yet,
+ * or a Super Admin who is not a member, is a site a factor counts on), at most
+ * SIBLING_SYNC_MAX_SITES in all (PR-182-02). A site whose fingerprint already
+ * matches costs one autoloaded read.
+ *
+ * @param int $user_id User ID.
+ */
+function stamp_sibling_requirements( $user_id ) {
+	$here  = (int) get_current_blog_id();
+	$sites = array_map( 'intval', array_keys( (array) get_blogs_of_user( (int) $user_id ) ) );
+
+	if ( count( $sites ) < SIBLING_SYNC_MAX_SITES && function_exists( 'get_sites' ) ) {
+		$others = get_sites(
+			array(
+				'fields'  => 'ids',
+				'number'  => SIBLING_SYNC_MAX_SITES,
+				'orderby' => 'id',
+				'order'   => 'ASC',
+			)
+		);
+		$sites  = array_merge( $sites, array_map( 'intval', (array) $others ) );
+	}
+
+	$sites = array_slice( array_values( array_unique( $sites ) ), 0, SIBLING_SYNC_MAX_SITES );
+
+	foreach ( $sites as $site ) {
+		if ( $site === $here || $site < 1 ) {
+			continue;
+		}
+
+		switch_to_blog( $site );
+
+		try {
+			if ( 'refuse' === requirement_state() ) {
+				sync_requirement();
+			}
+		} finally {
+			restore_current_blog();
+		}
+	}
 }
 
 /**
@@ -1593,6 +1823,10 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	$removed = array_diff( $old, $new );
 	$sites   = $added ? enrollment_trusted_sites() : array();
 
+	if ( $added ) {
+		stamp_sibling_requirements( $user_id ); // Stamp a pending change on each sibling before this factor is dated.
+	}
+
 	// Before the removal is recorded: the live list still holds what is being removed.
 	if ( $removed && ! $added ) {
 		record_counted_removal( $user_id, $removed );
@@ -1611,6 +1845,203 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	}
 
 	return $check;
+}
+
+/**
+ * Filter callback for `update_user_metadata` and `add_user_metadata`: a
+ * provider's secret that is replaced while the provider is enabled is a new
+ * enrollment of it. Two Factor's REST setup routes (TOTP key, backup codes) and
+ * its key registration write the secret without touching the enabled list, so
+ * the trust row would keep vouching for a secret set on a weaker site
+ * (PA-vip-sso-227). A change is judged like an add: trust_reset() with the
+ * sites this request's session proves (enrollment_trusted_sites()).
+ *
+ * Not a change, so nothing happens: an identical value; a backup-code list
+ * that only lost a code (a code was used); a security key whose handle and
+ * public key are already registered (counter and name updates); a provider
+ * that is not enabled yet (first enrollment: the enable that follows resets
+ * and is audited as an enrollment). Always returns `$check` unchanged. On a
+ * single site and in network mode the change is audited and nothing else.
+ *
+ * @param mixed  $check     Filter value; returned as is.
+ * @param int    $object_id User ID.
+ * @param string $meta_key  Meta key.
+ * @param mixed  $value     The new value.
+ * @return mixed
+ */
+function note_secret_write( $check, $object_id = 0, $meta_key = '', $value = null ) {
+	$provider = secret_metas()[ $meta_key ] ?? '';
+	$user_id  = (int) $object_id;
+
+	if ( '' === $provider || $user_id < 1 || ! secret_provider_enabled( $user_id, $provider ) || ! secret_write_is_new( $provider, $user_id, $meta_key, $value ) ) {
+		return $check;
+	}
+
+	log_secret_change( $user_id, $provider, 'replaced' );
+
+	if ( ! tracks_enrollment() ) {
+		return $check;
+	}
+
+	$sites = enrollment_trusted_sites();
+
+	stamp_sibling_requirements( $user_id ); // As an add: stamp a pending change on each sibling before this secret is dated.
+	trust_reset( $user_id, $provider, $sites );
+
+	if ( ! $sites && tracking_trust() ) {
+		note_untrusted_enrollment( $user_id, array( $provider ) );
+	}
+
+	return $check;
+}
+
+/**
+ * Filter callback for `delete_user_metadata`: deleting a provider's secret
+ * while it is enabled removes the provider for trust purposes (its row is
+ * reset to trust no site; a secret written afterward is a new enrollment). A
+ * delete that removes no row changes nothing. A security key
+ * deleted while others stay registered changes nothing. Never blocks the
+ * delete. Two Factor's key removal goes through delete_metadata_by_mid(),
+ * which fires `delete_user_metadata_by_mid` (not hooked here); removing a
+ * factor cannot add trust.
+ *
+ * @param mixed  $check      Filter value; returned as is.
+ * @param int    $object_id  User ID.
+ * @param string $meta_key   Meta key.
+ * @param mixed  $meta_value Value to delete, or empty for every row.
+ * @return mixed
+ */
+function note_secret_delete( $check, $object_id = 0, $meta_key = '', $meta_value = '' ) {
+	$provider = secret_metas()[ $meta_key ] ?? '';
+	$user_id  = (int) $object_id;
+
+	if ( '' === $provider || $user_id < 1 || ! secret_provider_enabled( $user_id, $provider ) || ! secret_delete_removes_a_row( $user_id, $meta_key, $meta_value ) ) {
+		return $check;
+	}
+
+	if ( 'Two_Factor_FIDO_U2F' === $provider && '' !== $meta_value && null !== $meta_value && false !== $meta_value ) {
+		$left = array_filter(
+			(array) get_user_meta( $user_id, $meta_key, false ),
+			static function ( $row ) use ( $meta_value ) {
+				return maybe_serialize( $row ) !== maybe_serialize( wp_unslash( $meta_value ) );
+			}
+		);
+
+		if ( $left ) {
+			return $check;
+		}
+	}
+
+	log_secret_change( $user_id, $provider, 'removed' );
+
+	if ( tracks_enrollment() ) {
+		// An empty row, dated now, not no row: "no row" means "enabled before trust was tracked" and
+		// counts everywhere, so a delete that then removes nothing must not leave it (PR-182-05).
+		trust_reset( $user_id, $provider, array() );
+	}
+
+	return $check;
+}
+
+/**
+ * Whether a delete of this meta would remove at least one row: the user has the
+ * meta and, for a value-scoped delete, a row equal to the value.
+ *
+ * @param int    $user_id    User ID.
+ * @param string $meta_key   Meta key.
+ * @param mixed  $meta_value Value to delete, or empty for every row.
+ * @return bool
+ */
+function secret_delete_removes_a_row( $user_id, $meta_key, $meta_value ) {
+	$rows = (array) get_user_meta( (int) $user_id, $meta_key, false );
+
+	if ( ! $rows ) {
+		return false;
+	}
+
+	if ( '' === $meta_value || null === $meta_value || false === $meta_value ) {
+		return true;
+	}
+
+	foreach ( $rows as $row ) {
+		if ( maybe_serialize( $row ) === maybe_serialize( wp_unslash( $meta_value ) ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Whether the provider is in the user's enabled list right now.
+ *
+ * @param int    $user_id  User ID.
+ * @param string $provider Provider key.
+ * @return bool
+ */
+function secret_provider_enabled( $user_id, $provider ) {
+	return in_array( $provider, providers_in( get_user_meta( (int) $user_id, ENABLED_PROVIDERS_META, true ) ), true );
+}
+
+/**
+ * Whether a write of a provider's secret meta brings a secret the user did not
+ * have: a TOTP key that differs, backup codes holding a hash not stored yet
+ * (regeneration; a list that only shrank is a used code), a security key
+ * whose handle and public key are not registered yet.
+ *
+ * @param string $provider Provider key.
+ * @param int    $user_id  User ID.
+ * @param string $meta_key Meta key.
+ * @param mixed  $value    The value being written.
+ * @return bool
+ */
+function secret_write_is_new( $provider, $user_id, $meta_key, $value ) {
+	$rows = (array) get_user_meta( (int) $user_id, $meta_key, false );
+
+	if ( 'Two_Factor_Backup_Codes' === $provider ) {
+		$old = array_map( 'strval', array_filter( (array) ( $rows[0] ?? array() ), 'is_scalar' ) );
+		$new = array_map( 'strval', array_filter( (array) $value, 'is_scalar' ) );
+
+		return (bool) array_diff( $new, $old );
+	}
+
+	if ( 'Two_Factor_FIDO_U2F' === $provider ) {
+		$value = (array) $value;
+
+		foreach ( $rows as $row ) {
+			$row = (array) $row;
+
+			if ( ( $row['keyHandle'] ?? null ) === ( $value['keyHandle'] ?? false ) && ( $row['publicKey'] ?? null ) === ( $value['publicKey'] ?? false ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	$old = (string) ( $rows[0] ?? '' );
+	$new = (string) $value;
+
+	return '' !== $new && $old !== $new;
+}
+
+/**
+ * One audit line for a provider's secret that changed. Never the secret.
+ *
+ * @param int    $user_id  User ID.
+ * @param string $provider Provider key.
+ * @param string $change   `replaced` or `removed`.
+ */
+function log_secret_change( $user_id, $provider, $change ) {
+	log_event(
+		'two_factor_secret_changed',
+		array(
+			'user_id'  => (int) $user_id,
+			'site_id'  => (int) get_current_blog_id(),
+			'provider' => (string) $provider,
+			'change'   => (string) $change,
+		)
+	);
 }
 
 /**

@@ -158,6 +158,19 @@ function load() {
 		return $memo['load'][ $blog ];
 	}
 
+	// A callback on the metadata filter reached the registry while its IDs are
+	// being read (PA-vip-sso-229, R2-02, R2-03): answer with the fail-closed
+	// placeholder and memoize nothing, so no registry that skipped the
+	// collision check is ever cached.
+	if ( ! empty( $memo['reading_filter_ids'] ) ) {
+		return array(
+			'source'   => 'none',
+			'stored'   => array(),
+			'loaded'   => array(),
+			'rejected' => array(),
+		);
+	}
+
 	// The primary may translate, which in wp-admin resolves the current user and
 	// reads this registry again. Warm it first, outside the build window below,
 	// so that re-entrant read gets a finished list, not the fail-closed empty one (PB-1).
@@ -174,6 +187,12 @@ function load() {
 		$source = array() === $list ? 'none' : 'option';
 	}
 
+	// Read once here, outside the build window and before the placeholder, so a
+	// site callback on the filter is not served the placeholder (R2-01, R2-02).
+	// Only when there is an entry to check: a site with no additional identity
+	// provider runs the metadata filter no more often than 0.18.1 did.
+	$filter_ids = array() === $list ? array() : primary_filter_entity_ids();
+
 	// While building, a re-entrant read sees no additional IdP: fail closed.
 	$memo['load'][ $blog ] = array(
 		'source'   => $source,
@@ -181,7 +200,7 @@ function load() {
 		'loaded'   => array(),
 		'rejected' => array(),
 	);
-	$memo['load'][ $blog ] = build( array_slice( array_values( $list ), 0, MAX_RAW_LIST ), $source );
+	$memo['load'][ $blog ] = build( array_slice( array_values( $list ), 0, MAX_RAW_LIST ), $source, $filter_ids );
 
 	return $memo['load'][ $blog ];
 }
@@ -192,11 +211,14 @@ function load() {
  * line naming the entry (its key when it has a valid one, else its position)
  * and the reason; never a value.
  *
- * @param array  $raw_list Raw entries in source order.
- * @param string $source   Source name.
+ * @param array         $raw_list   Raw entries in source order.
+ * @param string        $source     Source name.
+ * @param string[]|null $filter_ids The entity IDs the metadata filter supplies for the
+ *                                  primary, read once by load(). Null reads them here,
+ *                                  once, on first need.
  * @return array load()'s shape.
  */
-function build( array $raw_list, $source ) {
+function build( array $raw_list, $source, $filter_ids = null ) {
 	$out     = array(
 		'source'   => $source,
 		'stored'   => array(),
@@ -209,6 +231,7 @@ function build( array $raw_list, $source ) {
 	};
 	$primary = primary();
 	$seen    = array();
+	$taken   = null === $filter_ids ? null : array_merge( $primary['entity_ids'], $filter_ids );
 
 	foreach ( $raw_list as $i => $raw ) {
 		$entry = normalize( $raw );
@@ -245,7 +268,7 @@ function build( array $raw_list, $source ) {
 
 		if ( $seen[ 'key:' . $entry['key'] ] > 1 ) {
 			$reason = 'key_duplicate';
-		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || in_array( $entry['entity_id'], array_merge( $primary['entity_ids'], primary_filter_entity_ids() ), true ) ) {
+		} elseif ( $seen[ 'id:' . $entry['entity_id'] ] > 1 || in_array( $entry['entity_id'], $taken ??= array_merge( $primary['entity_ids'], primary_filter_entity_ids() ), true ) ) {
 			$reason = 'entity_id_duplicate';
 		} elseif ( array() !== array_filter( $entry['email_domains'], $shared ) ) {
 			$reason = 'domain_overlap';
@@ -441,14 +464,13 @@ function entities_of( array $docs ) {
  * @return string[]
  */
 function primary_filter_entity_ids() {
-	static $reading = false;
+	$memo = &memo();
 
-	if ( $reading || '' !== primary()['entity_id'] ) {
+	if ( ! empty( $memo['reading_filter_ids'] ) || '' !== primary()['entity_id'] ) {
 		return array();
 	}
 
-	$memo    = &memo();
-	$reading = true;
+	$memo['reading_filter_ids'] = true;
 
 	$memo['stack'][] = array( 'key' => PRIMARY );
 
@@ -456,7 +478,7 @@ function primary_filter_entity_ids() {
 		$doc = \WPVIP\SSO\Config\apply_filters_with_direct_paste_box( 'wpsimplesaml_idp_metadata_xml', '' );
 	} finally {
 		array_pop( $memo['stack'] );
-		$reading = false;
+		$memo['reading_filter_ids'] = false;
 	}
 
 	return entities_of( array( $doc ) );

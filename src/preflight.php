@@ -1618,9 +1618,10 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 		return check( 'idp_certificate', 'fail', 'No IdP signing certificate is configured.' );
 	}
 
-	$fails = array();
-	$warns = array();
-	$infos = array();
+	$fails  = array();
+	$warns  = array();
+	$infos  = array();
+	$detail = array();
 
 	foreach ( array_values( $certs ) as $n => $cert ) {
 		$info = cert_info( $cert, $now );
@@ -1639,14 +1640,17 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 
 		$infos[] = $info;
 
+		if ( cert_key_is_ec( $cert ) ) {
+			$warns[]                = ec_key_warning( $name );
+			$detail['ec_key_certs'] = ( $detail['ec_key_certs'] ?? 0 ) + 1;
+		}
+
 		if ( $info['expired'] ) {
 			$fails[] = sprintf( '%s expired on %s.', $name, $info['expires_on'] );
 		} elseif ( $info['days_left'] <= $warn_days ) {
 			$warns[] = sprintf( '%s expires on %s (%s).', $name, $info['expires_on'], days( $info['days_left'] ) );
 		}
 	}
-
-	$detail = array();
 
 	if ( $infos ) {
 		// Lead with the certificate that runs out first.
@@ -1657,7 +1661,7 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 			}
 		);
 
-		$detail = public_cert_info( $infos[0] );
+		$detail = array_merge( $detail, public_cert_info( $infos[0] ) );
 
 		if ( count( $certs ) > 1 ) {
 			$detail['certificates'] = array_map( __NAMESPACE__ . '\\public_cert_info', $infos );
@@ -3577,6 +3581,7 @@ const TWO_FACTOR_CLASS = 'Two_Factor_Core';
 const TWO_FACTOR_SITE_FILTERS = array(
 	'vip_sso_two_factor_accepted_providers',
 	'vip_sso_two_factor_user_in_scope',
+	'vip_sso_2fa_secret_metas',
 	'wpcom_vip_two_factor_enforcement_cap',
 	'two_factor_providers',
 	'two_factor_providers_for_user',
@@ -3863,6 +3868,21 @@ function check_two_factor() {
 		);
 	}
 
+	// Per-site mode: a provider with no secret meta mapped cannot have a replaced secret noticed,
+	// so the trust its old secret had on a strict site carries over to the new one (PR-182-01).
+	$unmapped = function_exists( 'WPVIP\\SSO\\TwoFactor\\unmapped_secret_providers' ) ? (array) call_user_func( 'WPVIP\\SSO\\TwoFactor\\unmapped_secret_providers' ) : array();
+
+	if ( $unmapped ) {
+		$detail['unmapped_secret_providers'] = $unmapped;
+
+		$suffix .= sprintf(
+			' This network is in per-site mode and %s %s counted as a second factor but no secret user meta is mapped for %s, so a changed secret is not noticed and keeps the trust the old one had on a site in refuse mode. Map it on the vip_sso_2fa_secret_metas filter (user meta key to provider key), or leave it out with vip_sso_two_factor_accepted_providers.',
+			implode( ', ', $unmapped ),
+			1 === count( $unmapped ) ? 'is' : 'are',
+			1 === count( $unmapped ) ? 'it' : 'them'
+		);
+	}
+
 	if ( $others ) {
 		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ) . $suffix, $detail );
 	}
@@ -3871,7 +3891,7 @@ function check_two_factor() {
 		return check( 'two_factor', 'warn', 'The callback that limits the platform two-factor exemption to SSO sessions is not attached.' . $suffix, $detail );
 	}
 
-	if ( $split && $split['weak'] ) {
+	if ( ( $split && $split['weak'] ) || $unmapped ) {
 		return check( 'two_factor', 'warn', 'The platform two-factor exemption applies to SSO sessions only.' . $suffix, $detail );
 	}
 
@@ -4096,6 +4116,10 @@ function check_idp_credentials( $now, $warn_days ) {
 				$fails[] = sprintf( '%s expired on %s.', $name, $info['expires_on'] );
 			} else {
 				$infos[] = $info;
+
+				if ( cert_key_is_ec( $cert ) ) {
+					$warns[] = ec_key_warning( $name );
+				}
 
 				if ( $info['days_left'] <= $warn_days ) {
 					$warns[] = sprintf( '%s expires on %s (%s).', $name, $info['expires_on'], days( $info['days_left'] ) );
@@ -4786,6 +4810,35 @@ function read_cert( $cert ) {
 	drain_openssl_errors();
 
 	return $x509;
+}
+
+/**
+ * Whether a certificate's public key is an elliptic curve key. The key floor
+ * accepts EC P-256, but the vendored xmlseclibs has no ECDSA support, so an
+ * identity provider that signs with one loads and then fails every sign-in:
+ * callers warn about it. CPU only.
+ *
+ * @param string $cert Certificate, PEM or bare base64.
+ * @return bool False when it does not parse.
+ */
+function cert_key_is_ec( $cert ) {
+	$x509 = read_cert( (string) $cert );
+	$key  = false !== $x509 ? openssl_pkey_get_public( $x509 ) : false;
+	$info = false !== $key ? openssl_pkey_get_details( $key ) : false;
+
+	drain_openssl_errors();
+
+	return is_array( $info ) && OPENSSL_KEYTYPE_EC === ( $info['type'] ?? null );
+}
+
+/**
+ * The sentence for an identity provider certificate with an elliptic curve key.
+ *
+ * @param string $name What the certificate is, such as "IdP signing certificate".
+ * @return string
+ */
+function ec_key_warning( $name ) {
+	return sprintf( '%s has an elliptic curve (EC) key. VIP SSO cannot verify ECDSA signatures, so every sign-in through this identity provider will fail. Ask the identity provider for an RSA signing certificate of 2048 bits or more.', $name );
 }
 
 /**

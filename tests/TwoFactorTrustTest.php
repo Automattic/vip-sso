@@ -639,13 +639,22 @@ class TwoFactorTrustTest extends TestCase {
 		$this->assertSame( 0, (int) get_option( 'vip_sso_2fa_required_since', 0 ), 'reading never writes' );
 	}
 
-	public function test_221_a_source_moving_the_site_off_refuse_clears_the_stamp_on_the_next_request(): void {
+	public function test_221_a_source_moving_the_site_off_refuse_keeps_the_stamp_until_a_full_day_off(): void {
 		$this->on_site( 3, [ 'two_factor_unenrolled' => 'refuse' ] );
 		$this->env_on();
 		sync_requirement();
-		$this->assertGreaterThan( 0, required_since() );
+		$at = required_since();
+		$this->assertGreaterThan( 0, $at );
 
+		// PA-vip-sso-228: a non-settings source reading off keeps the time and records when it was first seen off.
 		$this->env_on( false );
+		sync_requirement();
+
+		$this->assertSame( $at, required_since() );
+		$this->assertStringStartsWith( 'off@', (string) get_option( 'vip_sso_2fa_requirement_fp' ) );
+
+		// Off without a break for a day: cleared.
+		$GLOBALS['__wp_options']['vip_sso_2fa_requirement_fp'] = 'off@' . ( time() - 86401 );
 		sync_requirement();
 
 		$this->assertSame( 0, required_since() );
@@ -915,7 +924,7 @@ class TwoFactorTrustTest extends TestCase {
 		$_GET = [];
 
 		$this->assertStringContainsString( 'Your code was not checked.', $html );
-		$this->assertStringContainsString( 'Wait 4 seconds, then enter a code again.', $html );
+		$this->assertStringContainsString( 'Wait a minute, then enter a code again.', $html );
 
 		$GLOBALS['__two_factor']['rate_limited'] = [];
 
