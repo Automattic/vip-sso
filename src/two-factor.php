@@ -98,6 +98,16 @@ const SESSION_PENDING   = 'vip_saml_2fa_pending';
 const SESSION_EXEMPT    = 'vip_saml_2fa_exempt';
 
 /**
+ * Session key: the factor a Two Factor-only login passed with, written while it
+ * was a factor this site counted and was being removed (a reset), so the
+ * re-enable that follows is judged on this record and not on the live list.
+ */
+const SESSION_COUNTED = 'vip_saml_2fa_counted';
+
+/** How long a SESSION_COUNTED record stands, in seconds. */
+const COUNTED_RECORD_TTL = 3600;
+
+/**
  * Register the hooks. Called from WPVIP\SSO\bootstrap() so a test that loads
  * the real bootstrap gets the real order.
  */
@@ -109,6 +119,7 @@ function bootstrap() {
 	add_filter( 'add_user_metadata', __NAMESPACE__ . '\\note_enrollment', 10, 4 );
 	add_action( 'add_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_added', 10, 2 );
 	add_action( 'update_option_' . \WPVIP\SSO\OPTION_NAME, __NAMESPACE__ . '\\note_settings_updated', 10, 2 );
+	add_action( 'admin_notices', __NAMESPACE__ . '\\untrusted_enrollment_notice' );
 }
 
 // --- Settings ----------------------------------------------------------------
@@ -1501,6 +1512,11 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	$removed = array_diff( $old, $new );
 	$sites   = $added ? enrollment_trusted_sites() : array();
 
+	// Before the removal is recorded: the live list still holds what is being removed.
+	if ( $removed && ! $added ) {
+		record_counted_removal( $user_id, $removed );
+	}
+
 	foreach ( $removed as $gone ) {
 		trust_forget( $user_id, $gone );
 	}
@@ -1509,7 +1525,124 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 		trust_reset( $user_id, $key, $sites );
 	}
 
+	if ( $added && ! $sites && tracking_trust() ) {
+		note_untrusted_enrollment( $user_id, $added );
+	}
+
 	return $check;
+}
+
+/**
+ * Record, on the session behind this request, the factor it passed with when
+ * that factor is being removed and this site counted it. Two Factor's reset
+ * removes the provider and enables it again in a second write; by then the
+ * live list no longer holds it, so the second write is judged on this record
+ * (enrollment_trusted_sites()). Written only for the user's own session, only
+ * for a Two Factor-only login (a session of this plugin's challenge carries its
+ * own record), only for a provider this site counted at this moment, and for
+ * this site: nothing a session could not already do before the removal.
+ *
+ * @param int      $user_id User ID.
+ * @param string[] $removed Provider keys being removed.
+ */
+function record_counted_removal( $user_id, array $removed ) {
+	$tokens = $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array();
+	$actor  = (int) $user_id === (int) get_current_user_id() ? get_userdata( $user_id ) : false;
+
+	if ( ! $actor || ! $tokens || ! class_exists( 'WP_Session_Tokens' ) ) {
+		return;
+	}
+
+	$counted = array_intersect( $removed, challenge_providers( $actor ) );
+
+	if ( ! $counted ) {
+		return;
+	}
+
+	$site    = (int) get_current_blog_id();
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		$session = '' === (string) $token ? null : $manager->get( (string) $token );
+
+		if ( ! is_array( $session ) || ! empty( $session[ SESSION_COMPLETE ] ) || empty( $session['two-factor-login'] ) || ( isset( $session['vip_saml_site'] ) && (int) $session['vip_saml_site'] !== $site ) ) {
+			continue;
+		}
+
+		$provider = (string) ( $session['two-factor-provider'] ?? '' );
+
+		if ( '' === $provider || ! in_array( $provider, $counted, true ) ) {
+			continue;
+		}
+
+		$session[ SESSION_COUNTED ] = array(
+			'site'     => $site,
+			'provider' => $provider,
+			'until'    => time() + COUNTED_RECORD_TTL,
+		);
+
+		$manager->update( (string) $token, $session );
+	}
+}
+
+/**
+ * Whether a session's SESSION_COUNTED record covers the factor it passed with,
+ * on this site, still within its time.
+ *
+ * @param array $session The session.
+ * @return bool
+ */
+function counted_record_stands( array $session ) {
+	$record = $session[ SESSION_COUNTED ] ?? null;
+
+	return is_array( $record )
+		&& (int) ( $record['site'] ?? 0 ) === (int) get_current_blog_id()
+		&& (int) ( $record['until'] ?? 0 ) >= time()
+		&& '' !== (string) ( $record['provider'] ?? '' )
+		&& (string) $record['provider'] === (string) ( $session['two-factor-provider'] ?? '' );
+}
+
+/**
+ * A provider was enabled on a site that holds providers to the trust rule and
+ * no session record proves this site counts it: say so, once, so the user is
+ * not left with a silent untrusted factor. An audit line, and a notice on the
+ * user's next admin screen.
+ *
+ * @param int      $user_id User ID.
+ * @param string[] $added   Provider keys enabled.
+ */
+function note_untrusted_enrollment( $user_id, array $added ) {
+	$site = (int) get_current_blog_id();
+
+	log_event(
+		'two_factor_enrollment_untrusted',
+		array(
+			'user_id'   => (int) $user_id,
+			'site_id'   => $site,
+			'providers' => array_values( $added ),
+		)
+	);
+
+	set_transient( 'vip_sso_2fa_untrusted_' . (int) $user_id, 1, DAY_IN_SECONDS );
+}
+
+/**
+ * Action callback for `admin_notices`: the one-time explanation left by
+ * note_untrusted_enrollment().
+ */
+function untrusted_enrollment_notice() {
+	$user_id = (int) get_current_user_id();
+
+	if ( ! $user_id || ! get_transient( 'vip_sso_2fa_untrusted_' . $user_id ) ) {
+		return;
+	}
+
+	delete_transient( 'vip_sso_2fa_untrusted_' . $user_id );
+
+	printf(
+		'<div class="notice notice-warning"><p>%s</p></div>',
+		esc_html__( 'The authenticator you just set up is not counted by this site yet, because this session cannot show it was set up where this site trusts it. Ask an administrator to allow setup for you, sign in again, and confirm it on your profile.', 'vip-sso' )
+	);
 }
 
 /**
@@ -1563,23 +1696,29 @@ function enrollment_trusted_sites() {
 			return array();
 		}
 
+		// An administrator's pass for this site grants it: a factor added in that
+		// session is trusted here whatever factor the session revalidated with
+		// (R4-06). The site must be recorded on the session (fails closed
+		// without it); the pass never reaches a sibling.
+		if ( ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time() && 'pass' === ( $session[ SESSION_SETUP_VIA ] ?? '' ) && isset( $session['vip_saml_site'] ) ) {
+			continue;
+		}
+
 		// Two Factor's own login (no record of what this site counted): judged on
-		// the enabled list, so a code from an untrusted provider proves nothing.
+		// the enabled list, or on the record a reset left on the session
+		// (record_counted_removal()), so a code from an untrusted provider
+		// proves nothing.
 		if ( \WPVIP\SSO\TwoFactorSetup\session_passed_a_counted_factor( $session ) ) {
 			if ( null === $counted ) {
 				$actor   = get_userdata( $user_id );
 				$counted = $actor ? challenge_providers( $actor ) : array();
 			}
 
-			if ( in_array( (string) ( $session['two-factor-provider'] ?? '' ), $counted, true ) ) {
+			if ( in_array( (string) ( $session['two-factor-provider'] ?? '' ), $counted, true ) || counted_record_stands( $session ) ) {
 				continue;
 			}
 
 			return array();
-		}
-
-		if ( ! empty( $session[ SESSION_SETUP ] ) && (int) $session[ SESSION_SETUP ] >= time() && 'pass' === ( $session[ SESSION_SETUP_VIA ] ?? '' ) ) {
-			continue;
 		}
 
 		return array();

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Two-factor trust edges.** A factor added in a setup-pass session is trusted on the site the pass was for, even when the session revalidated with a factor that site does not count, and on no sibling. A reset of the factor a Two Factor-only session passed with is judged on a record the session keeps of that factor, not on the live list the reset has just emptied; with no record the factor stays trusted nowhere, and the user now gets an admin notice and the audit line `two_factor_enrollment_untrusted`. The setup-session capability backstop no longer reads the current user on a request whose cookie sessions are known not to be setup sessions.
+
 ## 0.18.0 - 2026-12-17
 
 VIP SSO can now sign people in through more than one identity provider on the same site: the one you already configured stays the primary, and up to 9 additional identity providers sit next to it, each with its own certificates, email domains and role map. Nothing changes on a site that adds none. Two-factor authentication after SSO shipped in 0.17.0, below. Read [Use more than one identity provider](docs/guides/multiple-idps.md).
