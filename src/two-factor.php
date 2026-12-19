@@ -1448,8 +1448,10 @@ function requirement_state() {
  * from a constant, VIP_SSO_CONFIG key or environment variable only after
  * REQUIREMENT_OFF_GRACE seconds of continuous `enroll`, recorded as
  * `enroll@<time>`, audit line `two_factor_requirement_enroll_pending`) and records
- * `enroll`, and the move back to `refuse` stamps a new time, after every
- * factor enrolled in between, so those factors count (PR-182-04). Only the
+ * `enroll`, and the move back to `refuse` stamps a new time. A factor set up on
+ * this site while it reads `enroll` carries this site's enroll mark
+ * (enroll_window_sites()), so it counts after the switch back whether or not
+ * the time was cleared (PR-182-04, PR-183-01). Only the
  * settings screen (`$force`, a save by an administrator) clears the time at once. A constant, VIP_SSO_CONFIG key or environment variable that
  * reads the requirement as off keeps the time and records when it was first
  * seen off, in the fingerprint (`off@<time>`, audit line
@@ -1484,11 +1486,11 @@ function sync_requirement( $force = false ) {
 
 		$next = 'refuse';
 	} elseif ( 'enroll' === $state ) {
-		// A site that lets people enroll holds no turn-on time: it keeps trust on first use, so the
-		// factors enrolled while it is in `enroll` mode must be older than the time `refuse` stamps
-		// when the site goes back (PR-182-04). A settings save clears it at once. A constant,
-		// VIP_SSO_CONFIG key or environment variable gets the grace `off` gets: one request that reads
-		// `enroll` (an old container, per-request site code) must not move the time (V2-01).
+		// A site that lets people enroll keeps trust on first use; the factors set up here in that
+		// window carry this site's enroll mark, so they count after the switch back without moving the
+		// time (PR-182-04, PR-183-01). A settings save clears it at once. A constant, VIP_SSO_CONFIG key
+		// or environment variable gets the grace `off` gets: one request that reads `enroll` (an old
+		// container, per-request site code) must not move the time (V2-01).
 		$enroll_since = enroll_since_in( $fingerprint );
 
 		if ( true !== $force && $enroll_since > 0 && time() - $enroll_since < REQUIREMENT_OFF_GRACE ) {
@@ -1672,7 +1674,9 @@ function note_requirement_change() {
 
 /**
  * The trust rows of one user, valid ones only, as array( provider, sites,
- * since, raw ) (`raw` is the stored value, for a value-scoped delete or swap).
+ * since, enrolled, raw ) (`raw` is the stored value, for a value-scoped delete
+ * or swap; `enrolled` the sites where it was set up in an `enroll` window,
+ * enroll_window_sites()).
  *
  * @param int $user_id User ID.
  * @return array[]
@@ -1693,6 +1697,7 @@ function trust_entries( $user_id ) {
 			'provider' => $raw['provider'],
 			'sites'    => array_values( array_unique( array_map( 'intval', (array) ( $raw['sites'] ?? array() ) ) ) ),
 			'since'    => (int) $raw['since'],
+			'enrolled' => array_values( array_unique( array_map( 'intval', (array) ( $raw['enrolled'] ?? array() ) ) ) ),
 			'raw'      => $raw,
 		);
 	}
@@ -1725,8 +1730,9 @@ function trust_by_provider( $user_id ) {
 /**
  * Whether this site counts a provider, given the user's trust entries and
  * the time this site entered `refuse` mode: the provider has no entry (it was
- * enabled before trust was tracked), this site is in its list, or it was
- * enabled before that time.
+ * enabled before trust was tracked), this site is in its list, it was set up
+ * on this site while this site read `enroll` (PR-183-01), or it was enabled
+ * before that time.
  *
  * @param string  $key   Provider key.
  * @param array[] $trust trust_by_provider().
@@ -1738,7 +1744,9 @@ function provider_counts_here( $key, array $trust, $since ) {
 		return true;
 	}
 
-	if ( in_array( (int) get_current_blog_id(), $trust[ $key ]['sites'], true ) ) {
+	$site = (int) get_current_blog_id();
+
+	if ( in_array( $site, $trust[ $key ]['sites'], true ) || in_array( $site, $trust[ $key ]['enrolled'] ?? array(), true ) ) {
 		return true;
 	}
 
@@ -1760,24 +1768,29 @@ function trust_forget( $user_id, $key ) {
 }
 
 /**
- * Start a provider's trust row afresh: these sites, enabled now.
+ * Start a provider's trust row afresh: these sites, enabled now, and the sites
+ * where it was set up in an `enroll` window (enroll_window_sites(); the key is
+ * written only when there is one).
  *
- * @param int    $user_id User ID.
- * @param string $key     Provider key.
- * @param int[]  $sites   Sites that trust it.
+ * @param int    $user_id  User ID.
+ * @param string $key      Provider key.
+ * @param int[]  $sites    Sites that trust it.
+ * @param int[]  $enrolled Sites it was set up on while they read `enroll`.
  */
-function trust_reset( $user_id, $key, array $sites ) {
+function trust_reset( $user_id, $key, array $sites, array $enrolled = array() ) {
 	trust_forget( $user_id, $key );
 
-	add_user_meta(
-		(int) $user_id,
-		TRUST_META,
-		array(
-			'provider' => (string) $key,
-			'sites'    => array_values( array_unique( array_map( 'intval', $sites ) ) ),
-			'since'    => time(),
-		)
+	$row = array(
+		'provider' => (string) $key,
+		'sites'    => array_values( array_unique( array_map( 'intval', $sites ) ) ),
+		'since'    => time(),
 	);
+
+	if ( $enrolled ) {
+		$row['enrolled'] = array_values( array_unique( array_map( 'intval', $enrolled ) ) );
+	}
+
+	add_user_meta( (int) $user_id, TRUST_META, $row );
 }
 
 /**
@@ -1845,6 +1858,7 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	$added   = array_diff( $new, $old );
 	$removed = array_diff( $old, $new );
 	$sites   = $added ? enrollment_trusted_sites() : array();
+	$marked  = $added ? enroll_window_sites() : array();
 
 	if ( $added ) {
 		stamp_sibling_requirements( $user_id ); // Stamp a pending change on each sibling before this factor is dated.
@@ -1860,7 +1874,7 @@ function note_enrollment( $check, $object_id = 0, $meta_key = '', $value = null 
 	}
 
 	foreach ( $added as $key ) {
-		trust_reset( $user_id, $key, $sites );
+		trust_reset( $user_id, $key, $sites, $marked );
 	}
 
 	if ( $added && ! $sites && tracking_trust() ) {
@@ -1906,10 +1920,11 @@ function note_secret_write( $check, $object_id = 0, $meta_key = '', $value = nul
 		return $check;
 	}
 
-	$sites = enrollment_trusted_sites();
+	$sites  = enrollment_trusted_sites();
+	$marked = enroll_window_sites();
 
 	stamp_sibling_requirements( $user_id ); // As an add: stamp a pending change on each sibling before this secret is dated.
-	trust_reset( $user_id, $provider, $sites );
+	trust_reset( $user_id, $provider, $sites, $marked );
 
 	if ( ! $sites && tracking_trust() ) {
 		note_untrusted_enrollment( $user_id, array( $provider ) );
@@ -2258,6 +2273,50 @@ function enrollment_trusted_sites() {
 		}
 
 		return array();
+	}
+
+	return array( $site );
+}
+
+/**
+ * The sites where a provider enabled in this request was set up during an
+ * `enroll` window: this site when the running request reads the site as
+ * `enroll` (requirement on, `enroll` mode) and every session whose cookie
+ * authenticated the request is a live setup session that `enroll` mode
+ * granted on this site; none otherwise.
+ *
+ * The mark is not trust in the `sites` sense (no code was passed): it records
+ * that this site let the person enroll on first use, so the factor still
+ * counts here after the site goes back to `refuse`, however short the window
+ * and whatever source set the mode (PR-182-04, PR-183-01). The turn-on time is
+ * kept through the 24-hour grace (V2-01), so a factor a sibling site added has
+ * no mark and stays refused here. A factor set up on a sibling, from WP-CLI,
+ * in an application password session or after the site reads `refuse` again
+ * gets no mark.
+ *
+ * @return int[] Site IDs.
+ */
+function enroll_window_sites() {
+	$site    = (int) get_current_blog_id();
+	$user_id = (int) get_current_user_id();
+	$tokens  = $user_id ? ( $GLOBALS['vip_sso_cookie_tokens'][ $user_id ] ?? array() ) : array();
+
+	if ( ! $tokens || ! class_exists( 'WP_Session_Tokens' ) || 'enroll' !== requirement_state() ) {
+		return array();
+	}
+
+	$manager = \WP_Session_Tokens::get_instance( $user_id );
+
+	foreach ( array_keys( $tokens ) as $token ) {
+		$session = '' === (string) $token ? null : $manager->get( (string) $token );
+
+		if ( ! is_array( $session ) || ! isset( $session['vip_saml_site'] ) || (int) $session['vip_saml_site'] !== $site ) {
+			return array();
+		}
+
+		if ( empty( $session[ SESSION_SETUP ] ) || (int) $session[ SESSION_SETUP ] < time() || 'enroll' !== ( $session[ SESSION_SETUP_VIA ] ?? '' ) ) {
+			return array();
+		}
 	}
 
 	return array( $site );
