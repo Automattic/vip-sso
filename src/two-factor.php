@@ -1902,7 +1902,8 @@ function note_secret_write( $check, $object_id = 0, $meta_key = '', $value = nul
  * delete that removes no row changes nothing. A security key
  * deleted while others stay registered changes nothing. Never blocks the
  * delete. Two Factor's key removal goes through delete_metadata_by_mid(),
- * which fires no filter; removing a factor cannot add trust.
+ * which fires `delete_user_metadata_by_mid` (not hooked here); removing a
+ * factor cannot add trust.
  *
  * @param mixed  $check      Filter value; returned as is.
  * @param int    $object_id  User ID.

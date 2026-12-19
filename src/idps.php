@@ -176,11 +176,8 @@ function load() {
 	// so that re-entrant read gets a finished list, not the fail-closed empty one (PB-1).
 	primary();
 
-	// Read once here, outside the build window and before the placeholder, so a
-	// site callback on the filter is not served the placeholder (R2-01, R2-02).
-	$filter_ids = primary_filter_entity_ids();
-	$list       = code_list();
-	$source     = null === $list ? 'none' : 'code';
+	$list   = code_list();
+	$source = null === $list ? 'none' : 'code';
 
 	if ( null === $list ) {
 		$stored = apply_filters( 'wpsimplesaml_network_activated', false )
@@ -189,6 +186,12 @@ function load() {
 		$list   = is_array( $stored ) && isset( $stored['idps'] ) && is_array( $stored['idps'] ) ? $stored['idps'] : array();
 		$source = array() === $list ? 'none' : 'option';
 	}
+
+	// Read once here, outside the build window and before the placeholder, so a
+	// site callback on the filter is not served the placeholder (R2-01, R2-02).
+	// Only when there is an entry to check: a site with no additional identity
+	// provider runs the metadata filter no more often than 0.18.1 did.
+	$filter_ids = array() === $list ? array() : primary_filter_entity_ids();
 
 	// While building, a re-entrant read sees no additional IdP: fail closed.
 	$memo['load'][ $blog ] = array(
