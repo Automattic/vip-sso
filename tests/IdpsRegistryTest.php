@@ -606,4 +606,110 @@ class IdpsRegistryTest extends TestCase {
 			Idps\reset_request_state();
 		}
 	}
+
+	/** PA-vip-sso-229 R2-01: nine enabled entries and a metadata-only primary run the filter once per load. */
+	public function test_the_metadata_filter_runs_once_for_nine_additional_idps(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+
+		$calls = 0;
+
+		add_filter(
+			'wpsimplesaml_idp_metadata_xml',
+			function () use ( &$calls ) {
+				++$calls;
+
+				return $this->primary_metadata( self::META_ENTITY );
+			},
+			10
+		);
+
+		try {
+			$entries = array();
+
+			for ( $n = 1; $n <= 9; $n++ ) {
+				$entries[] = VIP_SSO_Test_Idps::entry( 'brand-' . $n );
+			}
+
+			VIP_SSO_Test_Idps::store( $entries );
+			Idps\reset_request_state();
+			$calls = 0;
+
+			$this->assertCount( 10, Idps\all() );
+			$this->assertSame( 1, $calls, 'one filter run for the whole load' );
+
+			Idps\all();
+			Idps\stored();
+			$this->assertSame( 1, $calls, 'the memoized registry runs it no more' );
+
+			$calls  = 0;
+			$build = Idps\build( $entries, 'option' );
+			$this->assertCount( 9, $build['loaded'] );
+			$this->assertSame( 1, $calls, 'build() read without IDs still reads them once' );
+		} finally {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
+			Idps\reset_request_state();
+		}
+	}
+
+	/** PA-vip-sso-229 R2-02: a callback that reads the registry during load is not handed a cached, half-checked registry. */
+	public function test_a_callback_reading_the_registry_during_load_does_not_poison_the_cache(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+
+		$seen = array();
+
+		add_filter(
+			'wpsimplesaml_idp_metadata_xml',
+			function () use ( &$seen ) {
+				$seen[] = array_keys( Idps\all() );
+
+				return $this->primary_metadata( self::META_ENTITY );
+			},
+			10
+		);
+
+		try {
+			VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'entity_id' => self::META_ENTITY ) ), VIP_SSO_Test_Idps::entry( 'brand-c' ) ) );
+			Idps\reset_request_state();
+
+			$this->assertSame( array( 'primary', 'brand-c' ), array_keys( Idps\all() ) );
+			$this->assertSame( 'entity_id_duplicate', Idps\rejected()['brand-b'] );
+			$this->assertSame( array( array( 'primary' ) ), $seen, 'the callback ran once and got a clean answer without the colliding IdP' );
+		} finally {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
+			Idps\reset_request_state();
+		}
+	}
+
+	/** PA-vip-sso-229 R2-03: a cold filter read whose callback loads the registry caches nothing that skipped the check. */
+	public function test_a_cold_filter_read_whose_callback_reads_the_registry_caches_no_colliding_idp(): void {
+		putenv( 'VIP_SAML_IDP_ENTITY_ID' );
+
+		$during = null;
+
+		add_filter(
+			'wpsimplesaml_idp_metadata_xml',
+			function () use ( &$during ) {
+				$during = array_keys( Idps\all() );
+
+				return $this->primary_metadata( self::META_ENTITY );
+			},
+			10
+		);
+
+		try {
+			VIP_SSO_Test_Idps::store( array( VIP_SSO_Test_Idps::entry( 'brand-b', array( 'entity_id' => self::META_ENTITY ) ) ) );
+			Idps\reset_request_state();
+
+			$this->assertSame( array( self::META_ENTITY ), Idps\primary_filter_entity_ids(), 'cold read, registry not yet cached' );
+			$this->assertSame( array( 'primary' ), $during );
+
+			Idps\reset_request_state();
+			Idps\primary_filter_entity_ids();
+			$this->assertSame( array( 'primary' ), array_keys( Idps\all() ), 'the registry loaded afterward rejects the collision' );
+			$this->assertSame( 'entity_id_duplicate', Idps\rejected()['brand-b'] );
+		} finally {
+			unset( $GLOBALS['__wp_filters']['wpsimplesaml_idp_metadata_xml'] );
+			Idps\reset_request_state();
+		}
+	}
 }
