@@ -1,34 +1,49 @@
 # Changelog
 
-## Unreleased
+## 0.18.1 - 2026-12-18
 
-### Fixed
+A patch release that fixes low and informational findings from the 0.17.0 and 0.18.0 reviews, in two-factor authentication after SSO and in additional identity providers. A site that uses neither sees no change in behavior, with one exception: on a network in per-site mode, each site writes one small autoloaded option (`vip_sso_2fa_requirement_fp`) on its first request after the upgrade. The new preflight warnings apply only to sites with an additional identity provider loaded.
 
-- **Security:** the bound-identity-provider registry write that runs without the registry lock now reads the registry fresh from the primary database first, as the locked path does, so it can no longer write a stale copy over another request's change.
+Release size: 6 tickets (PA-vip-sso-221 to 226). Product code: 9 files under `src/` and `uninstall.php`, 700 lines added and 65 removed against 0.18.0, about 380 of them code rather than comments or blank lines. Tests: 19 files, 1,100 lines added and 37 removed. No schema change and no new table.
+
 ### Security
 
 - **The two-factor turn-on time is recorded when the requirement changes, not on first read.** On a network in per-site mode, a site that requires two-factor in `refuse` mode through a constant, `VIP_SSO_CONFIG`, an environment variable or a config source now has its turn-on time recorded on the next request of any kind (front end, admin, cron, CLI, REST), and cleared the same way when such a source moves the site off `refuse` mode or off required. Before, the time was written the first time a sign-in read it, so a person who enrolled a factor on a weaker sibling site first could have it counted. One autoloaded per-site option (`vip_sso_2fa_requirement_fp`) holds the last state; an unchanged request writes nothing. If the write fails, no factor with a trust row counts on that site until the next request records it. Uninstall removes the new option. (PA-vip-sso-221)
-- **A right code right after a wrong one no longer spends an attempt.** While Two Factor is holding a user back after a wrong code, the challenge and the confirm screen check nothing, spend no attempt, keep the sign-in open and say how many seconds to wait (rounded up, from Two Factor's own delay).
-- **"Setup allowed" shows only after a real grant.** The notice is a one-use flash stored for the person who granted the pass (five minutes at most); `?vip_sso_2fa_setup=granted` alone shows nothing.
-- **The setup session notice promises no duration when the session cannot be read.** It says the session "ends soon" instead of "about 1 minute".
-- **The recovery text names an invalid `require_2fa` value.** It says the value is not a recognized on or off value, is ignored, and that the site falls back to the Settings screen option, whose default is off.
-- **One refusal text for every two-factor refusal.** It no longer says whether the account has a factor (RT-P-06). The audit reason is unchanged.
-- **Two-factor trust edges.** A factor added in a setup-pass session is trusted on the site the pass was for, even when the session revalidated with a factor that site does not count, and on no sibling. A reset of the factor a Two Factor-only session passed with is judged on a record the session keeps of that factor, not on the live list the reset has just emptied; with no record the factor stays trusted nowhere, and the user now gets an admin notice and the audit line `two_factor_enrollment_untrusted`. The setup-session capability backstop no longer reads the current user on a request whose cookie sessions are known not to be setup sessions.
-### Security
+- **Two-factor trust edges.** A factor added in a setup-pass session is trusted on the site the pass was for, even when the session revalidated with a factor that site does not count, and on no sibling. A reset of the factor a Two Factor-only session passed with is judged on a record the session keeps of that factor, not on the live list the reset has just emptied; with no record the factor stays trusted nowhere, and the user now gets an admin notice and the audit line `two_factor_enrollment_untrusted`. (PA-vip-sso-223)
+- **One refusal text for every two-factor refusal.** "Two-factor authentication is required on this site and this sign-in could not be completed. Contact the site administrator." It no longer says whether the account has a factor (RT-P-06), and Two Factor being unavailable shows the same text. The audit reason is unchanged. (PA-vip-sso-222)
+- **"Setup allowed" shows only after a real grant.** The notice is a one-use flash stored for the person who granted the pass (user meta `_vip_sso_2fa_setup_flash`, five minutes at most); `?vip_sso_2fa_setup=granted` alone shows nothing. (PA-vip-sso-222)
+- **Additional identity providers must use a certificate with a strong key.** A signing certificate with an RSA key under 2048 bits, an elliptic curve key under 256 bits or a DSA key is refused. The identity providers screen refuses the save and names the minimum, and an entry set in code or already stored is not loaded (reason `cert_key`). The `idp_credentials` preflight check fails with the entry's key and the reason. The primary identity provider is not affected. (PA-vip-sso-224, red-team VAL-K1)
+- **The entity ID check sees primary metadata supplied through `wpsimplesaml_idp_metadata_xml`.** An additional identity provider can no longer reuse an entity ID that a filter callback supplies as the primary's, at save, at load and in preflight. (PA-vip-sso-224)
+- **The unlocked bound-identity-provider registry write reads from the primary first.** The write that runs without the registry lock now reads the registry fresh from the primary database first, as the locked path does, so it can no longer write a stale copy over another request's change. (PA-vip-sso-226, verify R4-02)
 
-- **Additional identity providers must use a certificate with a strong key.** A signing certificate with an RSA key under 2048 bits, an elliptic curve key under 256 bits or a DSA key is refused. The identity providers screen refuses the save and names the minimum, and an entry set in code or already stored is not loaded (reason `cert_key`). The `idp_credentials` preflight check fails with the entry's key and the reason. The primary identity provider is not affected.
-- **The entity ID check sees primary metadata supplied through `wpsimplesaml_idp_metadata_xml`.** An additional identity provider can no longer reuse an entity ID that a filter callback supplies as the primary's, at save, at load and in preflight.
+### Fixed
+
+- **A right code right after a wrong one no longer spends an attempt.** While Two Factor is holding a user back after a wrong code, the challenge and the confirm screen check nothing, spend no attempt, keep the sign-in open and say how many seconds to wait (rounded up, from Two Factor's own delay). (PA-vip-sso-222)
+- **The setup session notice promises no duration when the session cannot be read.** It says the session "ends soon" instead of "about 1 minute". (PA-vip-sso-222)
+- **The recovery text names an invalid `require_2fa` value.** It says the value is not a recognized on or off value, is ignored, and that the site falls back to the Settings screen option, whose default is off. (PA-vip-sso-222)
+- **The setup-session capability backstop is cheaper.** It no longer reads the current user on a request whose cookie sessions are known not to be setup sessions. (PA-vip-sso-223, verify R2-05)
 
 ### Added
 
-- **Certificate fingerprints.** The identity providers screen and `wp vip-sso idp list` (a new `certificates` column) show each additional identity provider's certificate SHA-256 fingerprint and expiry date, to compare with the identity provider's console.
-### Added
-
-- **Preflight names three multiple-identity-provider risks.** With 2 or more identity providers loaded, the `idps` check warns when `VIP_SAML_REJECT_UNSOLICITED` is off, because any loaded identity provider can then post a response to a sign-in the site never started. It also warns, with a count and `wp vip-sso bind <user> --replace --next-sign-in`, when accounts are bound under an entity ID that is not the primary's now and that no loaded or remembered identity provider has (a primary whose entity ID changed). That read is one query that examines at most 5000 bindings (`detail.stale_bindings_truncated` says when there were more), made only when an additional identity provider is loaded and not with per-site configs. The `idp_roles` check says roles are not managed, and an empty role map changes no role, when `VIP_SAML_MANAGE_ROLES` is off.
+- **Certificate fingerprints.** The identity providers screen and `wp vip-sso idp list` (a new `certificates` column) show each additional identity provider's certificate SHA-256 fingerprint and expiry date, to compare with the identity provider's console. (PA-vip-sso-224)
+- **Preflight names three multiple-identity-provider risks.** With 2 or more identity providers loaded, the `idps` check warns when `VIP_SAML_REJECT_UNSOLICITED` is off, because any loaded identity provider can then post a response to a sign-in the site never started. It also warns, with a count and `wp vip-sso bind <user> --replace --next-sign-in`, when accounts are bound under an entity ID that is not the primary's now and that no loaded or remembered identity provider has (a primary whose entity ID changed). That read is one query that examines at most 5000 bindings (`detail.stale_bindings_truncated` says when there were more), made only when an additional identity provider is loaded and not with per-site configs. The `idp_roles` check says roles are not managed, and an empty role map changes no role, when `VIP_SAML_MANAGE_ROLES` is off. (PA-vip-sso-225)
 
 ### Changed
 
-- **The Role map help text on the identity providers screen** says the map is not applied and an empty map changes no role when `VIP_SAML_MANAGE_ROLES` is off. With it on, the text is unchanged.
+- **A rate-limited code is not an attempt.** Through 0.18.0, a code sent while Two Factor's rate limit held the user back was refused and counted as one of the challenge's five attempts. Since 0.18.1 such a submission judges no code and spends no attempt: the form token is replaced and the challenge stays open. The five-attempt cap still counts every code that is judged, and Two Factor's own rate limit is unchanged. (PA-vip-sso-222)
+- **The Role map help text on the identity providers screen** says the map is not applied and an empty map changes no role when `VIP_SAML_MANAGE_ROLES` is off. With it on, the text is unchanged. (PA-vip-sso-225)
+
+### Docs
+
+- Updated against the code: [two-factor](docs/guides/two-factor.md) (when the turn-on time is recorded, the rate-limit rule, the invalid-value recovery, the setup notice), [multiple identity providers](docs/guides/multiple-idps.md) (fingerprints, key size floor, ECDSA note, preflight warnings), [WP-CLI](docs/guides/wp-cli.md), [audit log](docs/guides/audit-log.md), [troubleshooting](docs/guides/troubleshoot-sign-in.md), `docs/2FA-INTERPLAY.md`, `docs/DESIGN.md` and `docs/SECURITY-REVIEW.md`.
+
+### Known issues
+
+- **The setup-allowed flash is not removed by uninstall.** The user meta `_vip_sso_2fa_setup_flash` is deleted when its notice is read, and expires in meaning after five minutes, but `uninstall.php` does not list it. Delete it by hand after an uninstall if wanted: `wp user meta delete <id> _vip_sso_2fa_setup_flash`.
+- **An elliptic curve certificate passes the key size floor, but php-saml does not verify ECDSA signatures** (a known limit since before 0.18.0), so an additional identity provider that signs with ECDSA still fails every sign-in.
+- **The stale-binding warning looks at the first 5000 bindings only.** It says so in `detail.stale_bindings_truncated`.
+- **No new red-team pass.** This patch goes through the release verification, not a new adversarial review. The last red-team audit is still `e06a1ec` (0.18.0).
+- **Unchanged from 0.18.0 and 0.17.0:** the known issues below, except those fixed here: the key size floor (VAL-K1), the certificate fingerprints, the unlocked registry write (R4-02), the `VIP_SAML_REJECT_UNSOLICITED` preflight warning, the filter-metadata entity ID collision, the empty role map help text and the refusal text that said whether a user has a factor.
 
 ## 0.18.0 - 2026-12-17
 

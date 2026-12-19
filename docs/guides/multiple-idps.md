@@ -105,7 +105,7 @@ The **SSO identity providers** screen lists each additional IdP's signing certif
 
 An additional IdP's certificate must have an RSA key of at least 2048 bits or an elliptic curve key of at least 256 bits. A DSA key, or any other key type, is refused. The screen refuses the save and names the minimum. In code (`VIP_SAML_IDPS`, `VIP_SSO_CONFIG` or `WPVIP_SSO_IDPS`) the entry is not loaded, the audit log records `config_value_ignored` with the reason `cert_key`, and the `idp_credentials` check of `wp vip-sso preflight` fails with the IdP's key and the reason. An entry already stored with a key below the floor is not loaded either, and the screen names it. A certificate that cannot be read is refused with the reason `certs`.
 
-The primary IdP's certificate is not subject to this floor.
+The primary IdP's certificate is not subject to this floor. An elliptic curve certificate passes the floor, but php-saml does not verify ECDSA signatures, so an IdP that signs with ECDSA fails every sign-in. Use an RSA signing key.
 
 ### Limits
 
@@ -230,7 +230,7 @@ wp vip-sso preflight
 
 | Check | What it reports |
 |---|---|
-| `idps` | A failure for each entry that did not load, with the reason, and a warning when an escape hatch that applies to every IdP is on, when `VIP_SAML_REJECT_UNSOLICITED` is off with 2 or more IdPs loaded, or when accounts are bound under an entity ID that is not the primary's now and that no IdP has (a changed primary entity ID). Move those accounts with `wp vip-sso bind <user> --replace --next-sign-in`. The last check makes one query and runs only while an additional IdP is loaded, and not with per-site configs; it looks at the first 5000 bindings only, and says so in `detail.stale_bindings_truncated` when there are more. |
+| `idps` | A failure for each entry that did not load, with the reason, and a warning when an escape hatch that applies to every IdP is on, when `VIP_SAML_REJECT_UNSOLICITED` is off with 2 or more IdPs loaded, or when accounts are bound under an entity ID that is not the primary's now and that no IdP has (a changed primary entity ID). Move those accounts with `wp vip-sso bind <user> --replace --next-sign-in`. The last check makes one query and runs only while an additional IdP is loaded, and not with per-site configs; it looks at the first 5000 bindings only, and says so in `detail.stale_bindings_truncated` when there are more. It counts up to 25 accounts (`25 or more`), and does not run when the primary's entity ID is not known here. |
 | `idp_credentials` | A failure for a certificate that cannot be read or has expired, and a warning inside the warning window, for each IdP. A failure naming each entry that was not loaded because a certificate cannot be read or its key is below the minimum. |
 | `idp_roles` | A failure for a role that does not exist, and warnings for administrator-level and Super Admin mappings, a role map the site switch turns off, and a group attribute with no map (with `VIP_SAML_MANAGE_ROLES` off it says roles are not managed). |
 
