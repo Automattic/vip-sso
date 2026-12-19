@@ -118,7 +118,6 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 - **An additional identity provider's certificate must have an RSA key of 2048 bits or more, or an elliptic curve key of 256 bits or more (0.18.1).** The primary identity provider's certificate has no such floor. Use 2048-bit keys or larger there too.
 - **On a network with a sub-site whose default role was never copied from the main site,** the preflight role check reports the default role as unknown until the next main-site sign-in.
 
-- **Replacing a factor's secret keeps its trust (found in the 0.18.1 review, present since 0.17.0).** Two-factor trust follows the enabled-providers list, not the provider's secret, so Two Factor's own setup routes can swap an authenticator key or regenerate backup codes without the strict site noticing. It needs the user's identity provider account, a session on a less strict sibling site and a way past Two Factor's revalidation there. Mitigation until fixed: require two-factor in `refuse` mode on every sibling site the same people use, or MFA at the identity provider. Medium; scheduled for the next patch.
 
 ## Open follow-ups (low or informational)
 

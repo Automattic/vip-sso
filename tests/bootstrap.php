@@ -725,6 +725,7 @@ if ( ! function_exists( 'update_user_meta' ) ) {
 		// (update_metadata() adds `AND meta_value = %s`); no row holding it changes nothing. Like core, the
 		// previous value arrives slashed.
 		if ( '' !== $prev_value ) {
+			apply_filters( 'update_user_metadata', null, $user_id, $key, wp_unslash( $value ), $prev_value );
 			$prev  = wp_unslash( $prev_value );
 			$rows  = vip_sso_test_meta_values( $user_id, $key );
 			$match = false;
@@ -1081,6 +1082,7 @@ if ( ! function_exists( 'delete_user_meta' ) ) {
 		vip_sso_test_record_write( 'delete_user_meta' );
 		vip_sso_test_meta_race( $key ); // before the write
 		vip_sso_test_point( 'meta:delete:' . $key );
+		apply_filters( 'delete_user_metadata', null, $user_id, $key, $value, false ); // Core's pre-write filter.
 		$rows = vip_sso_test_meta_values( $user_id, $key );
 		if ( ! $rows ) {
 			return false;

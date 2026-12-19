@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A changed second-factor secret is a new enrollment.** On a network in per-site mode, replacing an enabled provider's secret now resets that provider's trust as adding it would: a new authenticator key, new or appended backup codes, or a newly registered security key counts only on the site where it was set up. Before, Two Factor's own setup routes could swap the secret from a weaker sibling site and the strict site kept counting the provider (red-team 0.18.1, PR-181-01). Deleting the secret forgets the provider's trust. A used backup code, a security key counter update and a write of the same value change nothing. Each change writes one `two_factor_secret_changed` audit line with no secret in it, in every network mode. (PA-vip-sso-227)
+
 ## 0.18.1 - 2026-12-18
 
 A patch release that fixes low and informational findings from the 0.17.0 and 0.18.0 reviews, in two-factor authentication after SSO and in additional identity providers. A site that uses neither sees no change in behavior, with one exception: on a network in per-site mode, each site writes one small autoloaded option (`vip_sso_2fa_requirement_fp`) on its first request after the upgrade. The new preflight warnings apply only to sites with an additional identity provider loaded.
