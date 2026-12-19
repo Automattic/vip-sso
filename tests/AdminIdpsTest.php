@@ -885,6 +885,31 @@ class AdminIdpsTest extends TestCase {
 		$this->assertSame( array( 'brand-b' ), $this->stored_keys() );
 	}
 
+	public function test_saving_an_elliptic_curve_certificate_saves_it_and_warns_that_sign_in_will_fail(): void {
+		$url = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( 'ec256' ) ) ) );
+
+		$this->assertStringContainsString( 'vip_sso_idp_result=saved', $url );
+		$this->assertStringContainsString( 'vip_sso_idp_warn=ec', $url );
+		$this->assertSame( array( 'brand-b' ), $this->stored_keys(), 'Warn-only: the entry is stored.' );
+
+		$_GET = array( 'vip_sso_idp_result' => 'saved', 'vip_sso_idp_warn' => 'ec' );
+		$html = $this->page();
+
+		$this->assertStringContainsString( 'notice-warning', $html );
+		$this->assertStringContainsString( 'cannot verify ECDSA signatures, so every sign-in through this identity provider will fail', $html );
+	}
+
+	public function test_an_rsa_certificate_saves_with_no_elliptic_curve_warning(): void {
+		$url = $this->post( 'handle_save', $this->form( array( 'vip_sso_idp_cert' => VIP_SSO_Test_Idps::cert_with_key( 'rsa2048' ) ) ) );
+
+		$this->assertStringContainsString( 'vip_sso_idp_result=saved', $url );
+		$this->assertStringNotContainsString( 'vip_sso_idp_warn', $url );
+
+		$_GET = array( 'vip_sso_idp_result' => 'saved' );
+
+		$this->assertStringNotContainsString( 'ECDSA', $this->page() );
+	}
+
 	public static function strong_keys(): array {
 		return array( 'RSA 2048' => array( 'rsa2048' ), 'EC P-256' => array( 'ec256' ) );
 	}

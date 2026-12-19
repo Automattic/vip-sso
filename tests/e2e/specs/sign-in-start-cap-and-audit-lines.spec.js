@@ -97,19 +97,30 @@ const sleep = ( ms ) => new Promise( ( resolve ) => setTimeout( resolve, ms ) );
  * @param {number} need Seconds of the window the test needs.
  */
 async function startInsideOneWindow( need = 40 ) {
+	const { left } = await serverWindow();
+	if ( left < need * 1000 ) {
+		test.info().setTimeout( test.info().timeout + left + 2000 );
+		await sleep( left + 1000 );
+	}
+}
+
+/**
+ * The server's rate-limit window right now: its number (floor( time() / 60 ),
+ * as src/sign-in-binding.php sign_in_rate_key() counts) and the milliseconds
+ * left in it. The server read its clock somewhere between the two local reads;
+ * the earliest is assumed, so `left` errs short.
+ */
+async function serverWindow() {
 	const before = Date.now();
 	const r = wpResult( CLI, 'eval \'echo "NOW:" . microtime( true );\'' );
 	const after = Date.now();
 	const m = r.out.match( /NOW:([0-9.]+)/ );
 	expect( m, `the server clock (got ${ r.out.trim() })` ).toBeTruthy();
-	// The server read its clock somewhere between before and after; assume the earliest, so the wait errs long.
-	const offset = Number( m[ 1 ] ) * 1000 - before;
 	const span = WINDOW * 1000;
-	const left = span - ( ( after + offset ) % span );
-	if ( left < need * 1000 ) {
-		test.info().setTimeout( test.info().timeout + left + 2000 );
-		await sleep( left + 1000 );
-	}
+	const offset = Number( m[ 1 ] ) * 1000 - before;
+	const now = after + offset;
+
+	return { id: Math.floor( now / span ), left: span - ( now % span ) };
 }
 
 /** One cookie-less /sso/login from this address, on a request context of its own (no cookie carried over). */
@@ -327,7 +338,7 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 		clearStartState();
 		// Set before the first start: the reuse context names the signing mode, so the request must be made unsigned to be sent again unsigned.
 		wp( CLI, `option update e2e_env_overrides '${ JSON.stringify( { VIP_SAML_SIGN_REQUESTS: 'false' } ) }' --format=json` );
-		await startInsideOneWindow(); // R2-01: the held start, the spend and the refusals count in one window.
+		await startInsideOneWindow( 50 ); // R2-01: the held start, the spend and the refusals count in one window; extra room for a slow runner.
 
 		const holder = await browser.newContext();
 
@@ -344,6 +355,8 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 			expect( sent, 'an AuthnRequest went to the IdP' ).toHaveLength( 1 );
 			expect( new URL( sent[ 0 ] ).searchParams.has( 'Signature' ), 'unsigned: no managed key signs' ).toBe( false );
 			expect( await bindingCookie( holder ), 'this browser has a live request before the budget is spent' ).toBeTruthy();
+			// The window the held start counted in; checked again after the spend, because a slow runner can roll it (CI run 50432664213).
+			const firstWindow = ( await serverWindow() ).id;
 
 			let spent = 1;
 			for ( ; spent < PER_CLIENT; spent += 1 ) {
@@ -361,6 +374,12 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 				}
 				refusedSeen += 1;
 				expect( refused.status, 'a new start past the budget is still refused' ).toBe( 429 );
+			}
+			if ( 0 === refusedSeen ) {
+				// Nothing was refused. If the window rolled during the spend, the 120 starts split across two windows and
+				// there is nothing to judge: skip with the reason instead of failing on a slow runner. Otherwise it is a real failure.
+				const rolled = ( await serverWindow() ).id !== firstWindow;
+				test.skip( rolled, 'the rate-limit window rolled during the spend (a slow runner), so the budget was never spent inside one window' );
 			}
 			expect( refusedSeen, 'the budget was spent' ).toBeGreaterThan( 0 );
 

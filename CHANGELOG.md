@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **The "Setup allowed" and "Setup pass revoked" notices are bound to the person and the screen.** The one-use flash (`_vip_sso_2fa_setup_flash`) now records the user the pass was changed for, the administrator who changed it and the result. A notice shows only to that administrator, on that user's screen, for that result, and only within five minutes. Before, any request with `?vip_sso_2fa_setup=granted` right after a grant could show it on another user's screen, and `?vip_sso_2fa_setup=revoked` showed "Setup pass revoked." from the query argument alone. (PA-vip-sso-230, red-team PR-181-05)
+- **The wait text no longer shows Two Factor's exact backoff.** A code sent while Two Factor holds the user back now gets "Wait a minute", "Wait a few minutes" or "Wait several minutes" instead of a number of seconds, which showed whoever held a challenge how often the real user had mistyped a code recently. The challenge and confirm screen behave as before otherwise. (PA-vip-sso-230, red-team PR-181-07)
+
+### Added
+
+- **An elliptic curve certificate gets a warning.** An EC P-256 key passes the key floor, but the bundled xmlseclibs cannot verify ECDSA, so every sign-in through that identity provider fails. The identity providers screen saves the entry and warns, and `wp vip-sso preflight` warns in `idp_credentials` (additional identity providers) and `idp_certificate` (the primary). Nothing is refused. (PA-vip-sso-230, red-team PR-181-06)
+
+### Changed
+
+- **The Role map help text covers `VIP_SAML_MANAGE_ROLES` not set.** It now says roles are managed only while the map has entries, an empty map changes no role of an existing account, and a new account gets the default role. Off and on are unchanged. (PA-vip-sso-230)
+
 ## 0.18.1 - 2026-12-18
 
 A patch release that fixes low and informational findings from the 0.17.0 and 0.18.0 reviews, in two-factor authentication after SSO and in additional identity providers. A site that uses neither sees no change in behavior, with one exception: on a network in per-site mode, each site writes one small autoloaded option (`vip_sso_2fa_requirement_fp`) on its first request after the upgrade. The new preflight warnings apply only to sites with an additional identity provider loaded.

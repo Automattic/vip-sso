@@ -1618,9 +1618,10 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 		return check( 'idp_certificate', 'fail', 'No IdP signing certificate is configured.' );
 	}
 
-	$fails = array();
-	$warns = array();
-	$infos = array();
+	$fails  = array();
+	$warns  = array();
+	$infos  = array();
+	$detail = array();
 
 	foreach ( array_values( $certs ) as $n => $cert ) {
 		$info = cert_info( $cert, $now );
@@ -1639,14 +1640,17 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 
 		$infos[] = $info;
 
+		if ( cert_key_is_ec( $cert ) ) {
+			$warns[]                = ec_key_warning( $name );
+			$detail['ec_key_certs'] = ( $detail['ec_key_certs'] ?? 0 ) + 1;
+		}
+
 		if ( $info['expired'] ) {
 			$fails[] = sprintf( '%s expired on %s.', $name, $info['expires_on'] );
 		} elseif ( $info['days_left'] <= $warn_days ) {
 			$warns[] = sprintf( '%s expires on %s (%s).', $name, $info['expires_on'], days( $info['days_left'] ) );
 		}
 	}
-
-	$detail = array();
 
 	if ( $infos ) {
 		// Lead with the certificate that runs out first.
@@ -1657,7 +1661,7 @@ function check_idp_certificate( array $config, $now, $warn_days ) {
 			}
 		);
 
-		$detail = public_cert_info( $infos[0] );
+		$detail = array_merge( $detail, public_cert_info( $infos[0] ) );
 
 		if ( count( $certs ) > 1 ) {
 			$detail['certificates'] = array_map( __NAMESPACE__ . '\\public_cert_info', $infos );
@@ -4097,6 +4101,10 @@ function check_idp_credentials( $now, $warn_days ) {
 			} else {
 				$infos[] = $info;
 
+				if ( cert_key_is_ec( $cert ) ) {
+					$warns[] = ec_key_warning( $name );
+				}
+
 				if ( $info['days_left'] <= $warn_days ) {
 					$warns[] = sprintf( '%s expires on %s (%s).', $name, $info['expires_on'], days( $info['days_left'] ) );
 				}
@@ -4786,6 +4794,35 @@ function read_cert( $cert ) {
 	drain_openssl_errors();
 
 	return $x509;
+}
+
+/**
+ * Whether a certificate's public key is an elliptic curve key. The key floor
+ * accepts EC P-256, but the vendored xmlseclibs has no ECDSA support, so an
+ * identity provider that signs with one loads and then fails every sign-in:
+ * callers warn about it. CPU only.
+ *
+ * @param string $cert Certificate, PEM or bare base64.
+ * @return bool False when it does not parse.
+ */
+function cert_key_is_ec( $cert ) {
+	$x509 = read_cert( (string) $cert );
+	$key  = false !== $x509 ? openssl_pkey_get_public( $x509 ) : false;
+	$info = false !== $key ? openssl_pkey_get_details( $key ) : false;
+
+	drain_openssl_errors();
+
+	return is_array( $info ) && OPENSSL_KEYTYPE_EC === ( $info['type'] ?? null );
+}
+
+/**
+ * The sentence for an identity provider certificate with an elliptic curve key.
+ *
+ * @param string $name What the certificate is, such as "IdP signing certificate".
+ * @return string
+ */
+function ec_key_warning( $name ) {
+	return sprintf( '%s has an elliptic curve (EC) key. VIP SSO cannot verify ECDSA signatures, so every sign-in through this identity provider will fail. Ask the identity provider for an RSA signing certificate of 2048 bits or more.', $name );
 }
 
 /**
