@@ -3581,6 +3581,7 @@ const TWO_FACTOR_CLASS = 'Two_Factor_Core';
 const TWO_FACTOR_SITE_FILTERS = array(
 	'vip_sso_two_factor_accepted_providers',
 	'vip_sso_two_factor_user_in_scope',
+	'vip_sso_2fa_secret_metas',
 	'wpcom_vip_two_factor_enforcement_cap',
 	'two_factor_providers',
 	'two_factor_providers_for_user',
@@ -3867,6 +3868,21 @@ function check_two_factor() {
 		);
 	}
 
+	// Per-site mode: a provider with no secret meta mapped cannot have a replaced secret noticed,
+	// so the trust its old secret had on a strict site carries over to the new one (PR-182-01).
+	$unmapped = function_exists( 'WPVIP\\SSO\\TwoFactor\\unmapped_secret_providers' ) ? (array) call_user_func( 'WPVIP\\SSO\\TwoFactor\\unmapped_secret_providers' ) : array();
+
+	if ( $unmapped ) {
+		$detail['unmapped_secret_providers'] = $unmapped;
+
+		$suffix .= sprintf(
+			' This network is in per-site mode and %s %s counted as a second factor but no secret user meta is mapped for %s, so a changed secret is not noticed and keeps the trust the old one had on a site in refuse mode. Map it on the vip_sso_2fa_secret_metas filter (user meta key to provider key), or leave it out with vip_sso_two_factor_accepted_providers.',
+			implode( ', ', $unmapped ),
+			1 === count( $unmapped ) ? 'is' : 'are',
+			1 === count( $unmapped ) ? 'it' : 'them'
+		);
+	}
+
 	if ( $others ) {
 		return check( 'two_factor', 'warn', sprintf( 'Other callbacks on wpcom_vip_use_custom_sso can restore the site-wide two-factor exemption: %s.', implode( ', ', $others ) ) . $suffix, $detail );
 	}
@@ -3875,7 +3891,7 @@ function check_two_factor() {
 		return check( 'two_factor', 'warn', 'The callback that limits the platform two-factor exemption to SSO sessions is not attached.' . $suffix, $detail );
 	}
 
-	if ( $split && $split['weak'] ) {
+	if ( ( $split && $split['weak'] ) || $unmapped ) {
 		return check( 'two_factor', 'warn', 'The platform two-factor exemption applies to SSO sessions only.' . $suffix, $detail );
 	}
 

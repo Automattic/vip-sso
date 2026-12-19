@@ -52,6 +52,17 @@ if ( empty( $GLOBALS['__two_factor_no_class'] ) && ! class_exists( 'Two_Factor_C
 		public const USER_RATE_LIMIT_KEY            = '_two_factor_last_login_failure';
 		public const USER_FAILED_LOGIN_ATTEMPTS_KEY = '_two_factor_failed_login_attempts';
 
+		/** Two Factor's provider list (Two_Factor_Core::get_providers()): provider key => provider; a test sets `all_providers` (keys). */
+		public static function get_providers() {
+			$out = [];
+
+			foreach ( $GLOBALS['__two_factor']['all_providers'] ?? [] as $key ) {
+				$out[ $key ] = new VipSsoTwoFactorShimProvider( $key );
+			}
+
+			return $out;
+		}
+
 		public static function get_available_providers_for_user( $user = null ) {
 			$id   = is_object( $user ) ? $user->ID : (int) $user;
 			$keys = $GLOBALS['__two_factor']['providers'][ $id ] ?? [];

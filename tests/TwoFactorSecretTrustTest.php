@@ -374,7 +374,7 @@ class TwoFactorSecretTrustTest extends TestCase {
 
 		$this->on_weak_sibling();
 		delete_user_meta( self::USER, self::KEY );
-		$this->assertNull( $this->trust( self::TOTP ), 'the provider is removed for trust purposes' );
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'], 'the provider is trusted on no site' );
 		update_user_meta( self::USER, self::KEY, 'ATTACKERKEY' );
 		$this->request_ends();
 
@@ -397,6 +397,107 @@ class TwoFactorSecretTrustTest extends TestCase {
 
 		$this->assertNotNull( $this->trust( self::U2F ) );
 		$this->assertSame( [], $this->audit_lines() );
+	}
+
+	/** PR-182-05: a delete that removes nothing keeps the trust row (a missing row would count on every site). */
+	public function test_a_delete_that_removes_nothing_keeps_the_trust_row(): void {
+		update_user_meta( self::USER, self::KEY, 'OLD' );
+		$this->victim_set_up_on_site3( [ self::EMAIL, self::TOTP ] );
+		$row = $this->trust( self::TOTP );
+
+		$this->on_weak_sibling();
+		delete_user_meta( self::USER, self::KEY, 'NOT-THE-STORED-KEY' );
+		delete_user_meta( self::USER, self::CODES );
+		$this->request_ends();
+
+		$this->assertSame( $row, $this->trust( self::TOTP ) );
+		$this->assertSame( [], $this->audit_lines() );
+		$this->assertContains( self::TOTP, $this->counted_on_site3() );
+	}
+
+	/** PR-182-05: a real delete leaves a row that trusts no site, never "no row". */
+	public function test_a_real_delete_leaves_an_empty_row_not_a_missing_one(): void {
+		update_user_meta( self::USER, self::KEY, 'OLD' );
+		$this->victim_set_up_on_site3( [ self::EMAIL, self::TOTP ] );
+
+		$this->on_weak_sibling();
+		delete_user_meta( self::USER, self::KEY, 'OLD' );
+		$this->request_ends();
+
+		$this->assertNotNull( $this->trust( self::TOTP ) );
+		$this->assertSame( [], $this->trust( self::TOTP )['sites'] );
+		$this->assertCount( 1, $this->audit_lines() );
+	}
+
+	// --- PR-182-01: the VIP SMS provider's phone number is a secret ---------------
+
+	/** poc-02-sms-phone-swap-keeps-trust: a phone number replaced from a sibling is a new enrollment. */
+	public function test_an_sms_phone_swapped_from_a_sibling_is_refused_on_the_strict_site(): void {
+		$GLOBALS['__two_factor']['codes']['Two_Factor_SMS'] = '555001';
+		update_user_meta( self::USER, '_vip_two_factor_phone', '+15550000001' );
+		$this->victim_set_up_on_site3( [ self::EMAIL, 'Two_Factor_SMS' ] );
+		$this->assertSame( [ 3 ], $this->trust( 'Two_Factor_SMS' )['sites'] );
+		$this->assertContains( 'Two_Factor_SMS', $this->counted_on_site3() );
+
+		$this->on_weak_sibling();
+		update_user_meta( self::USER, '_vip_two_factor_phone', '+15550000002' ); // The attacker's phone: the code now goes there.
+		$this->request_ends();
+
+		$this->assertSame( [], $this->trust( 'Two_Factor_SMS' )['sites'] );
+		$this->assertNotContains( 'Two_Factor_SMS', $this->counted_on_site3() );
+		$this->assertFalse( $this->code_gets_in_on_site3( 'Two_Factor_SMS', '555001' ), 'the code sent to the new phone is refused on the strict site' );
+		$this->assertCount( 1, $this->audit_lines(), 'one audit line for the change' );
+		$this->assertStringContainsString( '"provider":"Two_Factor_SMS"', $this->audit_lines()[0] );
+		$this->assertStringNotContainsString( '+15550000002', (string) file_get_contents( $this->log_file ), 'no phone number in the log' );
+	}
+
+	/** The same phone saved again is not a change. */
+	public function test_the_same_sms_phone_changes_nothing(): void {
+		update_user_meta( self::USER, '_vip_two_factor_phone', '+15550000001' );
+		$this->victim_set_up_on_site3( [ self::EMAIL, 'Two_Factor_SMS' ] );
+
+		$this->on_weak_sibling();
+		update_user_meta( self::USER, '_vip_two_factor_phone', '+15550000001' );
+		$this->request_ends();
+
+		$this->assertContains( 'Two_Factor_SMS', $this->counted_on_site3() );
+		$this->assertSame( [], $this->audit_lines() );
+	}
+
+	/** A site that loads another provider maps its secret meta on the filter. */
+	public function test_the_secret_meta_filter_maps_another_provider(): void {
+		update_user_meta( self::USER, '_acme_secret', 'one' );
+		$this->victim_set_up_on_site3( [ self::EMAIL, 'Acme_Provider' ] );
+		$this->assertContains( 'Acme_Provider', $this->counted_on_site3() );
+
+		$this->on_weak_sibling();
+		update_user_meta( self::USER, '_acme_secret', 'two' );
+		$this->assertContains( 'Acme_Provider', $this->counted_on_site3(), 'unmapped: not noticed' );
+
+		$this->on_weak_sibling();
+		add_filter( 'vip_sso_2fa_secret_metas', fn( $m ) => $m + [ '_acme_secret' => 'Acme_Provider', '' => 'x', 'bad' => '' ] );
+		update_user_meta( self::USER, '_acme_secret', 'three' );
+		$this->request_ends();
+
+		$this->assertSame( [], $this->trust( 'Acme_Provider' )['sites'] );
+		$this->assertNotContains( 'Acme_Provider', $this->counted_on_site3() );
+		$this->assertSame( [ '_acme_secret' => 'Acme_Provider' ], array_diff_key( \WPVIP\SSO\TwoFactor\secret_metas(), \WPVIP\SSO\TwoFactor\SECRET_METAS ) );
+	}
+
+	/** Preflight warns when a counting provider has no secret meta mapped, and stops when it is mapped. */
+	public function test_preflight_warns_for_a_provider_with_no_mapped_secret_meta(): void {
+		$GLOBALS['__two_factor']['all_providers'] = [ self::EMAIL, self::TOTP, 'Two_Factor_SMS', 'Acme_Provider' ];
+		$this->strict( 3 );
+		$this->hooks();
+
+		$check = \WPVIP\SSO\Preflight\check_two_factor();
+		$this->assertSame( 'warn', $check['status'] );
+		$this->assertSame( [ 'Acme_Provider' ], $check['detail']['unmapped_secret_providers'] );
+		$this->assertStringContainsString( 'vip_sso_2fa_secret_metas', $check['message'] );
+
+		add_filter( 'vip_sso_2fa_secret_metas', fn( $m ) => $m + [ '_acme_secret' => 'Acme_Provider' ] );
+		$check = \WPVIP\SSO\Preflight\check_two_factor();
+		$this->assertArrayNotHasKey( 'unmapped_secret_providers', $check['detail'] );
 	}
 
 	// --- modes -----------------------------------------------------------------------

@@ -336,4 +336,103 @@ class TwoFactorTurnOnTimeTest extends TestCase {
 		$this->assertGreaterThan( 0, $GLOBALS['__wp_switch_count'] );
 		$this->assertSame( 2, (int) $GLOBALS['__wp_current_blog'], 'the current blog is restored' );
 	}
+
+	// --- PR-182-02: the sites a sibling stamp reaches ---
+
+	/** A site the user is not a member of yet (first SSO sign-in there) is stamped too. */
+	public function test_a_strict_site_the_user_is_not_a_member_of_is_stamped(): void {
+		$GLOBALS['__wp_blogs_of_user'][ self::USER ] = array( 2 => (object) array() );
+		$GLOBALS['__wp_sites']                       = array( 2, 3 ); // Site 1 is left out: the shim keeps its options in the shared store.
+		$this->request_on_site3();
+		$this->assertSame( 0, $this->since3() );
+
+		$this->env_on();
+		sleep( 1 );
+		$this->attacker_enrolls_on_sibling();
+		$enrolled = (int) ( \WPVIP\SSO\TwoFactor\trust_by_provider( self::USER )[ self::TOTP ]['since'] ?? 0 );
+		sleep( 1 );
+
+		$this->assertGreaterThan( 0, $this->since3() );
+		$this->assertLessThanOrEqual( $enrolled, $this->since3() );
+		$this->assertFalse( $this->attacker_signs_in_on_site3() );
+		$this->assertSame( array(), $this->counted_on_site3() );
+	}
+
+	/** A secret swap stamps the siblings as an enable does. */
+	public function test_a_secret_swap_stamps_a_pending_change_first(): void {
+		$this->request_on_site3(); // Env off, fingerprint off.
+		$this->attacker_enrolls_on_sibling(); // Env still off: nothing to stamp.
+		$this->assertSame( 0, $this->since3() );
+
+		$this->env_on(); // The change lands; no request reaches site 3.
+		sleep( 1 );
+		$GLOBALS['__wp_current_blog'] = 2;
+		update_user_meta( self::USER, '_two_factor_totp_key', 'SWAPPED' );
+		$row = (int) ( \WPVIP\SSO\TwoFactor\trust_by_provider( self::USER )[ self::TOTP ]['since'] ?? 0 );
+		sleep( 1 );
+
+		$this->assertGreaterThan( 0, $this->since3() );
+		$this->assertLessThanOrEqual( $row, $this->since3() );
+		$this->assertFalse( $this->attacker_signs_in_on_site3() );
+	}
+
+	// --- PR-182-03: a sibling is only ever stamped ---
+
+	/** A requirement that only site 3's own code supplies is not written off from site 2, and its time stays. */
+	public function test_a_sibling_enrollment_never_writes_off_for_a_site_that_its_own_code_requires(): void {
+		$GLOBALS['request_site'] = 3;
+		add_filter(
+			'vip_simple_saml_config_source',
+			static function ( $value, $name ) {
+				return ( 'VIP_SAML_REQUIRE_2FA' === $name && 3 === (int) $GLOBALS['request_site'] ) ? 'true' : $value;
+			},
+			10,
+			2
+		);
+		$this->request_on_site3();
+		$time = $this->since3();
+		$this->assertGreaterThan( 0, $time );
+		$this->assertSame( 'refuse', $this->row( 3, self::FP ) );
+
+		$GLOBALS['request_site'] = 2;
+		$this->attacker_enrolls_on_sibling();
+
+		$this->assertSame( 'refuse', $this->row( 3, self::FP ), 'no off@ written from the sibling' );
+		$this->assertSame( $time, $this->since3() );
+
+		// A day passes without a request on site 3, then a second sibling enrollment: the time stays.
+		$GLOBALS['__wp_option_rows'][3][ self::SINCE ]['value'] = $time;
+		update_user_meta( self::USER, self::META, array() );
+		$this->attacker_enrolls_on_sibling();
+
+		$this->assertSame( 'refuse', $this->row( 3, self::FP ) );
+		$this->assertSame( $time, $this->since3() );
+		$this->assertStringNotContainsString( 'two_factor_requirement_off_pending', (string) file_get_contents( $this->log_file ) );
+		unset( $GLOBALS['request_site'] );
+	}
+
+	// --- PR-182-04: refuse, enroll, refuse by environment ---
+
+	public function test_a_factor_enrolled_in_an_env_driven_enroll_window_counts_after_the_switch_back(): void {
+		$this->env_on();
+		$this->request_on_site3();
+		$first = $this->since3();
+		$this->assertGreaterThan( 0, $first );
+
+		$GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] = 'enroll';
+		$this->request_on_site3();
+		$this->assertSame( 'enroll', $this->row( 3, self::FP ) );
+		$this->assertSame( 0, $this->since3(), 'an enroll site holds no turn-on time' );
+
+		sleep( 1 );
+		$this->attacker_enrolls_on_sibling(); // Stands for the person enrolled in the window: a row with no site.
+		sleep( 1 );
+
+		unset( $GLOBALS['__vip_env']['WPVIP_SSO_2FA_UNENROLLED'] );
+		$this->request_on_site3();
+
+		$this->assertSame( 'refuse', $this->row( 3, self::FP ) );
+		$this->assertGreaterThan( 0, $this->since3() );
+		$this->assertSame( array( self::TOTP ), $this->counted_on_site3(), 'the enroll-window factor still counts' );
+	}
 }
