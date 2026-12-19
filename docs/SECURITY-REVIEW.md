@@ -124,6 +124,8 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 
 ## Open follow-ups (low or informational)
 
+- Two-factor after SSO (0.18.2 verify): a single request that reads the mode as `enroll` clears the turn-on time with no grace, so the next `refuse` request records a later time; a site callback on `vip_sso_2fa_secret_metas` that maps the plugin's own trust meta recurses until PHP runs out of memory (fails closed).
+
 - The matched attribute names are stored in an autoloaded option that can be rewritten on sign-ins with differing attribute sets. Names only; it should be written only when the set grows.
 - The single logout own-address check reads a metadata `Location` but not `ResponseLocation`, and knows only the site's home host.
 - Group names in the role mapping table are normalized on save but compared as sent at sign-in.

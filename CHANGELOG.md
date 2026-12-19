@@ -36,6 +36,7 @@ Release size: 4 tickets (PA-vip-sso-227 to 230) plus one red-team fix batch and 
 
 ### Known issues
 
+- **One `enroll` reading resets the two-factor turn-on time (0.18.2 trade-off).** The 24-hour grace covers a move to off only. A single request that reads the mode as `enroll` from a constant, `VIP_SSO_CONFIG` key or environment variable clears the time, and the next `refuse` request records a new one, so sibling factors added before it count. Change the mode with one deploy and do not choose it per request.
 - **A provider that counts and has no secret meta mapped keeps its trust when its secret changes.** VIP SSO knows the secret meta of the authenticator, backup codes, security keys and the VIP SMS provider. A provider loaded by site code is covered once its secret user meta is named on `vip_sso_2fa_secret_metas`; until then `wp vip-sso preflight` warns about it in per-site mode.
 - **A session revalidated with Email can still change another provider's secret on a sibling site.** The new secret is then trusted nowhere on that sibling (only where its session proves it) and is audited as `two_factor_secret_changed`, so the factor needs a setup pass or a confirmation there.
 - **A strict site past the 100-site stamp cap is not stamped before a factor is dated.** The stamp covers the user's sites first, then the other sites of the network in ID order, at most 100 in all; a pending requirement change on a site past that is recorded on that site's next request, so a sibling enrollment in between can still count there.
