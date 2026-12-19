@@ -41,7 +41,9 @@ Release size: 6 tickets (PA-vip-sso-221 to 226). Product code: 9 files under `sr
 
 - **An elliptic curve certificate passes the key size floor, but php-saml does not verify ECDSA signatures** (a known limit since before 0.18.0), so an additional identity provider that signs with ECDSA still fails every sign-in.
 - **The stale-binding warning looks at up to 5000 bindings only.** It says so in `detail.stale_bindings_truncated`.
-- **No new red-team pass.** This patch goes through the release verification, not a new adversarial review. The last red-team audit is still `e06a1ec` (0.18.0).
+- **Replacing a factor's secret keeps that factor's trust (since 0.17.0).** VIP SSO watches which Two Factor providers are enabled, not their secrets, so a new authenticator key or new backup codes set through Two Factor keep the provider's trust on a strict site. Abusing it takes the user's identity provider account, a sign-in on a less strict sibling site and a way past Two Factor's revalidation there (its Email provider is enough). Until this is fixed, on a network in per-site mode turn on two-factor in `refuse` mode on every site where the people of a strict site also sign in, or require MFA at the identity provider.
+- **The two-factor turn-on time is recorded on the first request after a change (0.18.1), not at the moment of the change.** A factor enrolled on a sibling site in between still counts, and a single request that reads the requirement as off (for example during a rolling deploy) clears the time, so the next request records a later one.
+- **One adversarial pass, no full gate.** This patch had one red-team pass over its own changes and the code they depend on, with no critical or high findings. The last full red-team audit is still `e06a1ec` (0.18.0).
 - **Unchanged from 0.18.0 and 0.17.0:** the known issues below, except those fixed here: the key size floor (VAL-K1), the certificate fingerprints, the unlocked registry write (R4-02), the `VIP_SAML_REJECT_UNSOLICITED` preflight warning, the filter-metadata entity ID collision, the empty role map help text and the refusal text that said whether a user has a factor.
 
 ## 0.18.0 - 2026-12-17

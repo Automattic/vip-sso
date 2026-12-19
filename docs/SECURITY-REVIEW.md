@@ -118,6 +118,8 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 - **An additional identity provider's certificate must have an RSA key of 2048 bits or more, or an elliptic curve key of 256 bits or more (0.18.1).** The primary identity provider's certificate has no such floor. Use 2048-bit keys or larger there too.
 - **On a network with a sub-site whose default role was never copied from the main site,** the preflight role check reports the default role as unknown until the next main-site sign-in.
 
+- **Replacing a factor's secret keeps its trust (found in the 0.18.1 review, present since 0.17.0).** Two-factor trust follows the enabled-providers list, not the provider's secret, so Two Factor's own setup routes can swap an authenticator key or regenerate backup codes without the strict site noticing. It needs the user's identity provider account, a session on a less strict sibling site and a way past Two Factor's revalidation there. Mitigation until fixed: require two-factor in `refuse` mode on every sibling site the same people use, or MFA at the identity provider. Medium; scheduled for the next patch.
+
 ## Open follow-ups (low or informational)
 
 - The matched attribute names are stored in an autoloaded option that can be rewritten on sign-ins with differing attribute sets. Names only; it should be written only when the set grows.
@@ -125,4 +127,5 @@ The vendored `humanmade/wp-simple-saml` and `onelogin/php-saml` code is never ed
 - Group names in the role mapping table are normalized on save but compared as sent at sign-in.
 - Managed keypairs on sites beyond the 10,000-site uninstall walk survive an uninstall.
 - Multiple identity providers: a `VIP_SAML_IDPS` value that is an empty string counts as not set, so the stored list applies; a screen save rewrites the option from validated entries only, so an invalid entry that code or WP-CLI wrote is dropped; the preflight warning for accounts bound under an old primary entity ID looks at up to 5000 bindings only.
+- Two-factor after SSO (0.18.1 review): the turn-on time is recorded on the first request after a change, so a factor enrolled on a sibling in between counts; one request that reads the requirement as off clears the time and the next records a later one; `add_option()` can overwrite the stored fingerprint when the `notoptions` cache is stale; the "Setup allowed" notice is not tied to the user it was granted for; the wait message shows Two Factor's backoff for the user.
 - Two-factor after SSO: the attempt cap is per challenge, not per user across sign-ins; VIP's SMS provider sends a code on each load of the challenge page; a site callback on `wpcom_vip_use_custom_sso` that answers first keeps the platform exemption with the requirement on (preflight warns).
