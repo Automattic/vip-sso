@@ -123,6 +123,20 @@ async function serverWindow() {
 	return { id: Math.floor( now / span ), left: span - ( now % span ) };
 }
 
+/**
+ * Skip, with the reason, when the rate-limit window turned since `firstWindow`.
+ * A test that spends the budget and then counts refusals only means something
+ * inside one window: on a slow runner the window can turn between the spend and
+ * the last refusal, so a start passes and writes rows (CI run on e75a18c).
+ * A turn is skipped, never passed; anything else is judged as usual.
+ *
+ * @param {number} firstWindow The window id read before the spend.
+ */
+async function skipIfWindowRolled( firstWindow ) {
+	const rolled = ( await serverWindow() ).id !== firstWindow;
+	test.skip( rolled, 'the rate-limit window rolled before the last refusal (a slow runner), so the spend and the refusals were not counted in one window' );
+}
+
 /** One cookie-less /sso/login from this address, on a request context of its own (no cookie carried over). */
 async function freshStart() {
 	const ctx = await pwRequest.newContext();
@@ -274,6 +288,7 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 	test( 'past its budget of 120 starts a minute, one client is refused with 429 "Sign-in is busy", Retry-After, no rows and one audit line; a live request the managed key would sign again is refused too', async ( { browser } ) => {
 		clearStartState();
 		await startInsideOneWindow(); // R2-01: the held start, the spend and every refusal below count in one window.
+		const firstWindow = ( await serverWindow() ).id;
 
 		const holder = await browser.newContext();
 
@@ -312,6 +327,7 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 				expect( refused.headers.location || '', 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
 				expect( ( refused.headers[ 'set-cookie' ] || '' ).includes( COOKIE ), 'no binding cookie' ).toBe( false );
 			}
+			await skipIfWindowRolled( firstWindow );
 			expect( refusedSeen, 'at least one start was refused' ).toBeGreaterThan( 0 );
 			expect( startRows(), 'a refusal writes no row' ).toBe( rows );
 
@@ -324,6 +340,9 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 			// in the same budget and refused past it. Without a managed signing key it
 			// is still exempt (the next test).
 			const again = await held.goto( `${ BASE }/sso/login` );
+			if ( 429 !== again.status() ) {
+				await skipIfWindowRolled( firstWindow ); // the one-second wait above can cross the window's end.
+			}
 			expect( again.status(), 'the browser with a live request is refused like any start that signs' ).toBe( 429 );
 			expect( await held.content(), 'the client\'s limit' ).toContain( CLIENT_TEXT );
 			expect( held.url(), 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
@@ -468,6 +487,7 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 	test( 'past the ceiling one client past its budget of 120 starts a minute still gets 429 "Sign-in is busy" and the client\'s text, with no cookie and no row', async () => {
 		clearStartState();
 		await startInsideOneWindow(); // R2-01: the ceiling's count, the spend and every refusal below in one window.
+		const firstWindow = ( await serverWindow() ).id;
 		spendCeiling();
 		const rows = startRows();
 		const before = auditEvents( WEB ).length;
@@ -497,6 +517,7 @@ test.describe( 'VAL-06 and red team 0.13.1 VAL-02, on the cache instance: /sso/l
 				expect( ( refused.headers[ 'set-cookie' ] || '' ).includes( COOKIE ), 'no cookie' ).toBe( false );
 				expect( refused.headers.location || '', 'never sent to the IdP' ).not.toContain( 'localhost:8091' );
 			}
+			await skipIfWindowRolled( firstWindow );
 			expect( refusedSeen, 'at least one start was refused' ).toBeGreaterThan( 0 );
 			expect( startRows(), 'no row' ).toBe( rows );
 
