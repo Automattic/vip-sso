@@ -436,7 +436,10 @@ echo "--- verifying SP metadata endpoints respond ---"
 # (leftover Dashboard settings) has no IdP at all, and neither do the per-site
 # instances (8100, 8101, 8103: the specs store each site's IdP).
 for port in 8090 8092 8094 8096 8098 8102 8106 8210 8211 8212 8213 8107; do
-	curl -sf "http://localhost:${port}/sso/metadata/" | grep -q 'EntityDescriptor' \
+	# Read the whole body first: with pipefail, `curl | grep -q` fails when grep
+	# exits on its first match and curl is still writing (SIGPIPE, exit 23).
+	sp_metadata="$(curl -sf "http://localhost:${port}/sso/metadata/" || true)"
+	[[ "$sp_metadata" == *EntityDescriptor* ]] \
 		&& echo "SP metadata OK on ${port}" \
 		|| {
 			echo "SP metadata endpoint did not respond as expected on ${port}" >&2
