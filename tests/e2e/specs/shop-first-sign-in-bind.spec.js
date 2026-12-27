@@ -190,6 +190,11 @@ test.describe( 'PA-vip-sso-234: the first SSO sign-in of an account made outside
 		return context;
 	}
 
+	// On a WordPress core older than WooCommerce requires (the CI floor leg), the shop
+	// instance is left without WooCommerce and records why; the spec skips with that reason.
+	const unsupported = wpResult( CLI, 'option get vip_sso_e2e_shop_unsupported' );
+	test.skip( unsupported.code === 0, unsupported.out.trim() );
+
 	test.beforeAll( async ( { request } ) => {
 		const active = wpResult( CLI, 'plugin is-active woocommerce' );
 		expect( active.code, 'WooCommerce is active on the shop instance' ).toBe( 0 );

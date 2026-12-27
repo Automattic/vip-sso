@@ -65,6 +65,16 @@ fetch_woocommerce() {
 # and the settings the spec relies on. Runs in the parallel install step.
 setup_shop() {
 	setup_single_site cli-shop 8108
+	# WooCommerce states the oldest WordPress it runs on. On an older core (the CI floor leg)
+	# the shop cannot exist: record why, so the spec skips with that reason, and stop here.
+	local wc_needs wp_has
+	wc_needs=$(sed -n 's/^[ *]*Requires at least: *\([0-9.]*\).*/\1/p' "$WC_DIR/woocommerce/woocommerce.php" | head -n 1)
+	wp_has=$(wpcli cli-shop core version | tr -d '\r\n')
+	if [ -n "$wc_needs" ] && [ "$(printf '%s\n%s\n' "$wc_needs" "$wp_has" | sort -V | head -n 1)" != "$wc_needs" ]; then
+		echo "WooCommerce ${WC_VERSION} requires WordPress ${wc_needs}; this core is ${wp_has}. The shop spec skips."
+		wpcli cli-shop option update vip_sso_e2e_shop_unsupported "WooCommerce ${WC_VERSION} requires WordPress ${wc_needs}; this core is ${wp_has}"
+		return 0
+	fi
 	wpcli cli-shop plugin activate woocommerce
 	# The store pages (My account, Cart, Checkout, Shop); a no-op for any that exist.
 	wpcli cli-shop eval 'WC_Install::create_pages();'
