@@ -631,6 +631,11 @@ test.describe( 'Per-site mode (8100): POST-binding logout keeps each IdP to its 
 			expect( events.some( ( e ) => 'slo_sessions_ended' === e.event && e.user_id === id ), 'a same-realm logout ends the account' ).toBe( true );
 			expect( events.filter( ( e ) => REFUSAL_EVENT.test( e.event ) ), 'no refusal' ).toEqual( [] );
 			expect( sessionCount( id ), 'no session left' ).toBe( 0 );
+			// Site B's answer to the LogoutRequest redirects the page onward (to Keycloak with a SAMLResponse).
+			// Wait for that navigation to land before navigating again, or the goto is interrupted by it.
+			await page.waitForLoadState( 'load' );
+			await expect.poll( () => /^https?:\/\/localhost:(8091|8094)\//.test( page.url() ), { message: 'the answer redirect has landed', timeout: 20000 } ).toBe( true );
+			await page.waitForLoadState( 'load' );
 			await page.goto( `${ SITE_B }/wp-admin/` );
 			await expect( page, 'the session on site B is gone' ).toHaveURL( /wp-login\.php/ );
 		} finally {

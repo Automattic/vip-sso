@@ -233,6 +233,8 @@ The command creates the tables, checks that both exist, makes a test claim that 
 
 Tie an account to the identity provider identity that signs in to it, or approve its next sign-in to bind whatever identity arrives. Use it to bind an existing administrator before SSO is switched on, and to change a binding after the identity provider changes. It works with SSO forced and with nobody able to sign in to WP Admin, because WP-CLI does not use the WordPress sign-in. Read more about what a binding is in [Bind accounts to the identity provider](configure-identity-provider.md#bind-accounts-to-the-identity-provider).
 
+Since 0.18.4, a bind from this command (with `--name-id`, or a `--next-sign-in` approval that the sign-in consumes) marks the account as trusted as it is: its sessions, password and every other credential are kept, and the first SSO sign-in does not reset them. Use it only for an account you created yourself. An account you let sign in with SSO instead has what it held before that sign-in ended once, see [Requirements for the email address](configure-identity-provider.md#requirements-for-the-email-address).
+
 ### Usage
 
 ```

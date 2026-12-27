@@ -604,6 +604,16 @@ trait BindingRaceHarness {
 		);
 	}
 
+	/**
+	 * Give an account the takeover mark without recording a write: it models an
+	 * account the plugin has already seen sign in (_vip_sso_takeover). For the
+	 * tests that pin the exact writes of a sign-in; the one-time credential
+	 * reset is FirstLoginCredentialResetTest's subject.
+	 */
+	private function race_settle( int $user_id ): void {
+		$GLOBALS['__wp_user_meta'][ $user_id ]['_vip_sso_takeover'] = time();
+	}
+
 	/** Meta write calls since the last reset, by function name. */
 	private function race_writes(): array {
 		return array_values(

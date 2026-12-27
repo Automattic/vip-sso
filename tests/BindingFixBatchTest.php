@@ -129,6 +129,8 @@ class BindingFixBatchTest extends TestCase {
 	}
 
 	public function test_an_account_with_no_binding_still_signs_in_with_a_transient_name_id_and_nothing_is_written(): void {
+		$this->race_settle( 7 );
+
 		[ $error, $log ] = $this->transient_sign_in( self::EMAIL );
 
 		$this->race_assert_passed( $error, $log, 'unchanged' );

@@ -38,6 +38,7 @@ $GLOBALS['__wp_destroyed_all']   = [];
 $GLOBALS['__wp_removed_actions'] = [];
 $GLOBALS['__wp_inline_styles']   = [];
 $GLOBALS['__wp_write_calls']     = []; // every state-changing or outbound WP call, by function name
+$GLOBALS['__wp_mark_writes']     = 0; // update_user_meta() calls for the takeover mark (a test that counts them resets it)
 $GLOBALS['__wp_get_users_calls'] = 0;
 $GLOBALS['__wp_get_home_url_calls'] = []; // blog ids passed to get_home_url(); each is a core switch_to_blog()
 
@@ -720,6 +721,9 @@ if ( ! function_exists( 'status_header' ) ) {
 if ( ! function_exists( 'update_user_meta' ) ) {
 	function update_user_meta( $user_id, $key, $value, $prev_value = '' ) {
 		vip_sso_test_record_write( 'update_user_meta' );
+		if ( '_vip_sso_takeover' === $key ) {
+			$GLOBALS['__wp_mark_writes'] = (int) ( $GLOBALS['__wp_mark_writes'] ?? 0 ) + 1;
+		}
 		vip_sso_test_point( 'meta:update:' . $key );
 		// Core's compare-and-swap: with a previous value, every row holding that value is replaced and no other
 		// (update_metadata() adds `AND meta_value = %s`); no row holding it changes nothing. Like core, the
@@ -1080,6 +1084,12 @@ if ( ! function_exists( 'delete_user_meta' ) ) {
 	// and no other (the value arrives slashed); with none, every row of the key.
 	function delete_user_meta( $user_id, $key, $value = '' ) {
 		vip_sso_test_record_write( 'delete_user_meta' );
+
+		// A test can make a key undeletable (`__meta_delete_blocked`: keys), as a failed database write would.
+		if ( in_array( $key, (array) ( $GLOBALS['__meta_delete_blocked'] ?? [] ), true ) ) {
+			return false;
+		}
+
 		vip_sso_test_meta_race( $key ); // before the write
 		vip_sso_test_point( 'meta:delete:' . $key );
 		apply_filters( 'delete_user_metadata', null, $user_id, $key, $value, false ); // Core's pre-write filter.
@@ -1566,8 +1576,14 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 			unset( $GLOBALS['__wp_sessions'][ $this->user_id ][ $token ] );
 		}
 		public function destroy_all() {
+			$GLOBALS['__wp_destroyed_all'][] = $this->user_id;
+
+			// A test can make the call do nothing (`__reset_fail`: step name => true), as a store that failed would.
+			if ( ! empty( $GLOBALS['__reset_fail']['sessions'] ) ) {
+				return;
+			}
+
 			$GLOBALS['__wp_sessions'][ $this->user_id ] = [];
-			$GLOBALS['__wp_destroyed_all'][]            = $this->user_id;
 		}
 		// The storage pair every real handler implements (protected in core).
 		protected function get_sessions() {
@@ -1575,6 +1591,37 @@ if ( ! class_exists( 'WP_Session_Tokens' ) ) {
 		}
 		protected function update_sessions( $sessions ) {
 			$GLOBALS['__wp_sessions'][ $this->user_id ] = $sessions;
+		}
+	}
+}
+
+// Credential shims for the first-login reset (Identity\reset_account_credentials()): they record what was done and
+// never write user meta, so the meta write lists other tests pin stay as they were.
+if ( ! function_exists( 'wp_generate_password' ) ) {
+	function wp_generate_password( $length = 12, $special_chars = true, $extra_special_chars = false ) {
+		return str_repeat( 'x', (int) $length );
+	}
+}
+
+if ( ! function_exists( 'wp_set_password' ) ) {
+	function wp_set_password( $password, $user_id ) {
+		if ( ! empty( $GLOBALS['__reset_fail']['password'] ) ) {
+			throw new RuntimeException( 'wp_set_password failed' );
+		}
+
+		$GLOBALS['__wp_password_sets'][] = [ (int) $user_id, (string) $password ];
+	}
+}
+
+if ( ! class_exists( 'WP_Application_Passwords' ) ) {
+	class WP_Application_Passwords {
+		public static function delete_all_application_passwords( $user_id ) {
+			if ( ! empty( $GLOBALS['__reset_fail']['app_passwords'] ) ) {
+				return new WP_Error( 'application_passwords_failed', 'failed' );
+			}
+
+			$GLOBALS['__wp_app_passwords_deleted'][] = (int) $user_id;
+			return 0;
 		}
 	}
 }

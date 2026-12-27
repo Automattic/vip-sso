@@ -220,6 +220,7 @@ class BindingLockCoverageTest extends TestCase {
 
 	public function test_a_bound_sign_in_with_nothing_to_refresh_issues_no_statement_and_no_write(): void {
 		$this->race_user( 7, self::EMAIL );
+		$this->race_settle( 7 );
 		$this->assertTrue( write_binding( 7, self::race_hash( self::EMAIL ), 'first_login', false, self::race_idp(), self::race_fp() ) );
 		$before = $GLOBALS['__wp_user_meta'][7];
 		$this->race_start_counting();
@@ -247,6 +248,7 @@ class BindingLockCoverageTest extends TestCase {
 	 */
 	public function test_a_bound_sign_in_that_writes_costs_the_lock_insert_and_its_release_and_no_other_statement(): void {
 		$this->race_user( 7, self::EMAIL );
+		$this->race_settle( 7 );
 		$hash  = $this->race_bind_raw( 7, self::EMAIL );
 		$index = $this->race_rows( 7, '_vip_saml_nid_' . $hash );
 		$this->race_start_counting();
@@ -272,6 +274,7 @@ class BindingLockCoverageTest extends TestCase {
 	/** The other half: a binding row with no index row. The claim is settled first, with the store's existing statements. */
 	public function test_a_bound_sign_in_whose_binding_has_no_index_row_settles_the_claim_before_it_writes(): void {
 		$this->race_user( 7, self::EMAIL );
+		$this->race_settle( 7 );
 		$hash = $this->race_bind_raw( 7, self::EMAIL, false );
 		$this->race_start_counting();
 

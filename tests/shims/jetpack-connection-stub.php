@@ -39,7 +39,11 @@ namespace Automattic\Jetpack\Connection {
 			/** @var int Calls to get_connected_users(), which the check must not need. */
 			public static $connected_users_calls = 0;
 
+			/** @var int[] User IDs disconnect_user() was called for (src/identity.php reset step). */
+			public static $disconnected = [];
+
 			public static function reset(): void {
+				self::$disconnected          = [];
 				self::$connected             = false;
 				self::$owner_id              = false;
 				self::$vip_sso_test_owner_id = false;
@@ -62,6 +66,27 @@ namespace Automattic\Jetpack\Connection {
 
 			public function get_tokens() {
 				return new Tokens();
+			}
+
+			public function is_connection_owner( $user_id = false ) {
+				return (int) $user_id === (int) $this->get_connection_owner_id();
+			}
+
+			public function is_user_connected( $user_id = false ) {
+				return isset( self::$user_tokens[ (int) $user_id ] );
+			}
+
+			/** Removes the token locally, as Jetpack's does with the third argument; a test can leave it linked (`__reset_fail`). */
+			public function disconnect_user( $user_id = null, $can_overwrite_primary_user = false, $force_disconnect_locally = false ) {
+				self::$disconnected[] = (int) $user_id;
+
+				if ( ! empty( $GLOBALS['__reset_fail']['jetpack'] ) ) {
+					return false;
+				}
+
+				unset( self::$user_tokens[ (int) $user_id ] );
+
+				return true;
 			}
 
 			public function get_connected_users( $capability = 'any', $limit = null ) {

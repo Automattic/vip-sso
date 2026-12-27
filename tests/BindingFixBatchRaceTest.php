@@ -1385,6 +1385,7 @@ class BindingFixBatchRaceTest extends TestCase {
 	}
 
 	public function test_a_first_login_issues_the_statements_it_issued_before_the_fix_batch(): void {
+		$this->race_settle( 7 );
 		$this->race_start_counting();
 
 		[ $error, $log ] = $this->race_sign_in( self::EMAIL, 'x-id', 'a' );

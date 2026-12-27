@@ -5,7 +5,7 @@
 # mounted from tests/e2e, which this stack does not modify.
 name: e2e-okta
 
-x-wp-image: &wp-image wordpress:7.1.0-php8.2-apache@sha256:75c755113d8644a08519270d77e0c8bd14b7bea23910e3d165056870093869a2
+x-wp-image: &wp-image wordpress:7.1.2-php8.2-apache@sha256:5cbb0456741c335249cb26406ca8bef1e8919dbc8af1481c81fd7041a4c3b405
 x-cli-image: &cli-image wordpress:cli-2.12.0-php8.2@sha256:837d55d02196b5f4c92d236317c6d089ab1471348b31d1708888d444a0390979
 
 x-wp-db-env: &wp-db-env

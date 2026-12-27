@@ -145,7 +145,23 @@ const LIST_CAP     = 1000;
 const SOURCES = array( 'created', 'first_login', 'operator', 'approved' );
 
 /** The `detail` values an `identity_refused` line may carry. A closed list: nothing taken from a sign-in. */
-const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format', 'subject_ambiguous' );
+const REFUSAL_DETAILS = array( 'approval_expired', 'binding_conflict', 'binding_duplicate', 'transient', 'no_name_id', 'idp_unrecorded', 'store_unavailable', 'binding_busy', 'name_id_format', 'subject_ambiguous', 'credentials_reset_failed' );
+
+/**
+ * User meta that marks an account whose earlier credentials VIP SSO has dealt
+ * with: its value is the Unix time. Written at creation of an account SSO
+ * made, by an operator's `bind --name-id` and an `--next-sign-in` approval
+ * that was consumed (deliberate trust, no reset), and by a completed reset
+ * (reset_unmarked_account()), always last. An account without it gets the
+ * reset at its next SSO sign-in.
+ */
+const TAKEOVER_META = '_vip_sso_takeover';
+
+/** The `source` values of an `identity_credentials_reset` line: the path the sign-in took. A closed list. */
+const RESET_SOURCES = array( 'first_login', 'deferred', 'settled', 'transient', 'off', 'bound' );
+
+/** Prefix of WooCommerce's per-site saved cart user meta (WC_Cart_Session::persistent_cart_update(): prefix plus the blog ID). */
+const WC_PERSISTENT_CART_PREFIX = '_woocommerce_persistent_cart_';
 
 /**
  * Seconds a NameID claim is trusted before it can be repaired. A claim whose
@@ -788,6 +804,7 @@ function reset_request_state() {
 	deferred_binding( null, true );
 	approved_accounts( 0, true );
 	resolved_account( null, true );
+	signin_path( null, true );
 	last_write_failure( '' );
 	lost_binding_lock( 0, false );
 	lock_residue( 0, false );
@@ -2332,6 +2349,8 @@ function refresh_bound_account( $user_id, array $stored, $idp, array $certs, $wr
 	// undone (verify 0.13.0 r3 V3-03). Written here, after the lost-lock check above: a request
 	// that ran late is refused and writes no line.
 	if ( 'settled' === $outcome ) {
+		signin_path( 'settled' );
+
 		log_event(
 			'identity_bound',
 			array(
@@ -2828,11 +2847,14 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 
 	// This request lost the lock while it wrote (it ran into the deadline, or its release deleted nothing): whatever
 	// the closure returned, the rows are settled under a fresh lock and that decides.
-	if ( lost_binding_lock( $user_id ) ) {
-		return reconcile_lost_lock( $user_id, $hash, $source, $idp, $cert, $cert_source );
+	$bound = lost_binding_lock( $user_id ) ? reconcile_lost_lock( $user_id, $hash, $source, $idp, $cert, $cert_source ) : true === $written;
+
+	// An operator's bind and an SSO-created account are deliberate trust: no reset (TAKEOVER_META).
+	if ( $bound && in_array( $source, array( 'operator', 'created' ), true ) ) {
+		mark_credentials_settled( $user_id );
 	}
 
-	return true === $written;
+	return $bound;
 }
 
 /**
@@ -4430,6 +4452,13 @@ function enforce_binding( $user, $email = '', $attributes = array(), $name_id = 
 	// name writers at 20 may change (resolved_account()), in every mode.
 	note_resolved_account( $user, $email );
 
+	if ( MODE_OFF === binding_mode() ) {
+		signin_path( 'off' );
+	}
+
+	// Last: the sign-in is accepted. Ends what the account held before SSO, once (TAKEOVER_META).
+	reset_unmarked_account();
+
 	return $user;
 }
 
@@ -4493,9 +4522,354 @@ function settle_deferred_binding( $user, $email, array $attributes = array() ) {
 		refuse( 'unbound_privileged', $id );
 	}
 
-	if ( ! write_binding( $id, $deferred['hash'], 'first_login', false, $deferred['idp'], certs_to_record( $deferred['certs'] ), cert_source( $deferred['certs'] ) ) ) {
+	if ( ! write_first_login_binding( $id, $deferred['hash'], $deferred['idp'], $deferred['certs'], 'deferred' ) ) {
 		settle_failed_write( $id, $deferred['hash'], $deferred['idp'], $deferred['certs'] );
 	}
+}
+
+/**
+ * Write a first-login binding and remember which path wrote it. The one place
+ * a `first_login` source is written for a sign-in, on both paths (the
+ * deferred write at 19 and the direct one), so the two cannot differ. The
+ * credential reset is not here: it is keyed on the account's mark, not on
+ * this write, and runs once the sign-in is otherwise accepted
+ * (reset_unmarked_account()).
+ *
+ * @param int      $id    Account.
+ * @param string   $hash  name_id_hash() of the NameID and Format.
+ * @param string   $idp   entityId of the IdP configuration; '' records none.
+ * @param string[] $certs Certificates that verified the sign-in.
+ * @param string   $path  `first_login` (direct write) or `deferred` (the write the early pass put off).
+ * @return bool Whether the account is now bound to exactly $hash by this call.
+ */
+function write_first_login_binding( $id, $hash, $idp, $certs, $path = 'first_login' ) {
+	if ( ! write_binding( $id, $hash, 'first_login', false, $idp, certs_to_record( $certs ), cert_source( $certs ) ) ) {
+		return false;
+	}
+
+	signin_path( $path );
+
+	return true;
+}
+
+/**
+ * Which path this request's sign-in took through the binding code, for the
+ * reset line: `first_login` and `deferred` both log `source` `first_login`
+ * (`deferred` adds `path` `deferred`); `settled`, `transient`, `off`; `bound`
+ * when none of those was noted (an account that was already bound, and
+ * unmarked: bound before 0.18.4, or a bind whose reset never finished).
+ *
+ * @param string|null $set   A path to note (RESET_SOURCES), or null to read.
+ * @param bool        $reset Forget it (tests; a long-running WP-CLI command).
+ * @return string
+ */
+function signin_path( $set = null, $reset = false ) {
+	static $path = 'bound';
+
+	if ( $reset ) {
+		$path = 'bound';
+	}
+
+	if ( is_string( $set ) && in_array( $set, RESET_SOURCES, true ) ) {
+		$path = $set;
+	}
+
+	return $path;
+}
+
+/**
+ * Whether an account carries the mark (TAKEOVER_META): read from the database,
+ * not the cache, so a request racing another one sees its mark.
+ *
+ * @param int $user_id Account.
+ * @return bool
+ */
+function credentials_settled( $user_id ) {
+	wp_cache_delete( (int) $user_id, 'user_meta' );
+
+	return (int) get_user_meta( (int) $user_id, TAKEOVER_META, true ) > 0;
+}
+
+/**
+ * Write the mark. True when the account carries it afterward.
+ *
+ * @param int $user_id Account.
+ * @return bool
+ */
+function mark_credentials_settled( $user_id ) {
+	$user_id = (int) $user_id;
+
+	if ( $user_id < 1 ) {
+		return false;
+	}
+
+	update_user_meta( $user_id, TAKEOVER_META, time() );
+
+	return credentials_settled( $user_id );
+}
+
+/**
+ * Delete every row of a user meta key and confirm none is left.
+ *
+ * @param int    $user_id Account.
+ * @param string $key     Meta key.
+ * @return bool False when a row survived.
+ */
+function clear_user_meta_checked( $user_id, $key ) {
+	if ( array() === (array) get_user_meta( $user_id, $key, false ) ) {
+		return true;
+	}
+
+	delete_user_meta( $user_id, $key );
+
+	return array() === (array) get_user_meta( $user_id, $key, false );
+}
+
+/**
+ * The user meta that holds an account's two-factor enrollment: every
+ * provider secret VIP SSO knows (TwoFactor\secret_metas(): authenticator key,
+ * backup codes, security keys, VIP's SMS phone, and what a site maps on
+ * `vip_sso_2fa_secret_metas`), then the enabled-provider list and the primary
+ * provider, so the secrets go while the plugin's trust bookkeeping can still
+ * see the provider enabled.
+ *
+ * @return string[]
+ */
+function two_factor_enrollment_metas() {
+	return array_merge(
+		array_keys( \WPVIP\SSO\TwoFactor\secret_metas() ),
+		array( \WPVIP\SSO\TwoFactor\ENABLED_PROVIDERS_META, '_two_factor_provider' )
+	);
+}
+
+/**
+ * Reset steps, in order: step name => callable( int $user_id ) returning true
+ * (done), null (nothing to do: the integration is not present) or false
+ * (failed). A thrown error counts as failed.
+ *
+ * @return array<string, callable>
+ */
+function reset_steps() {
+	return array(
+		'sessions'      => static function ( $id ) {
+			$tokens = \WP_Session_Tokens::get_instance( $id );
+			$tokens->destroy_all();
+
+			return array() === (array) $tokens->get_all();
+		},
+		'challenge'     => static function ( $id ) {
+			\WPVIP\SSO\TwoFactor\end_challenge( $id );
+
+			return array() === (array) get_user_meta( $id, \WPVIP\SSO\TwoFactor\CHALLENGE_META, false );
+		},
+		'two_factor'    => static function ( $id ) {
+			foreach ( two_factor_enrollment_metas() as $key ) {
+				if ( ! clear_user_meta_checked( $id, $key ) ) {
+					return false;
+				}
+			}
+
+			return true;
+		},
+		'password'      => static function ( $id ) {
+			// No mail, no cookie, no session change; clears the reset key. Returns nothing: a failure is an error.
+			wp_set_password( wp_generate_password( 64, true, true ), $id );
+
+			return true;
+		},
+		'app_passwords' => static function ( $id ) {
+			$deleted = \WP_Application_Passwords::delete_all_application_passwords( $id );
+
+			return ! is_wp_error( $deleted ) && false !== $deleted;
+		},
+		'pending_email' => static function ( $id ) {
+			return clear_user_meta_checked( $id, '_new_email' );
+		},
+		'jetpack'       => __NAMESPACE__ . '\\reset_jetpack_user_connection',
+		'woocommerce'   => __NAMESPACE__ . '\\reset_woocommerce_customer',
+	);
+}
+
+/**
+ * Disconnect the account's own Jetpack user connection (the user token and
+ * the linked WordPress.com account), when Jetpack's connection package is
+ * loaded. Manager::disconnect_user( $id, false, true ): the third argument
+ * removes the token locally even when Jetpack cannot reach WordPress.com to
+ * unlink it (Jetpack's own call tries that unlink first). The site's
+ * connection owner is never disconnected, and it is not a failure: the
+ * caller reports the skip.
+ *
+ * @param int $user_id Account.
+ * @return bool|string|null null: Jetpack absent or the account not connected;
+ *         `jetpack_owner`: the account is the connection owner, left alone;
+ *         true: disconnected; false: still connected.
+ */
+function reset_jetpack_user_connection( $user_id ) {
+	if ( ! class_exists( '\\Automattic\\Jetpack\\Connection\\Manager' ) ) {
+		return null;
+	}
+
+	$manager = new \Automattic\Jetpack\Connection\Manager();
+
+	if ( $manager->is_connection_owner( $user_id ) ) {
+		return 'jetpack_owner';
+	}
+
+	if ( ! $manager->is_user_connected( $user_id ) ) {
+		return null;
+	}
+
+	$manager->disconnect_user( $user_id, false, true );
+
+	return ! $manager->is_user_connected( $user_id );
+}
+
+/**
+ * End the account's WooCommerce customer session and saved cart, when
+ * WooCommerce is active. Its session handler trusts its own cookie and the
+ * row keyed by the customer ID (the user ID of a signed-in customer), without
+ * asking WordPress whether the person is logged in, so a session the previous
+ * holder made would still load the account's customer data after the bind.
+ * WC_Session_Handler::delete_session() removes the row and its cache entry
+ * (it reports nothing); the saved cart is user meta, `_woocommerce_persistent_cart_`
+ * plus a blog ID, so every site's copy is removed through user meta calls.
+ *
+ * @param int $user_id Account.
+ * @return bool|null null when WooCommerce is absent.
+ */
+function reset_woocommerce_customer( $user_id ) {
+	if ( ! function_exists( 'WC' ) && ! class_exists( '\\WC_Session_Handler' ) ) {
+		return null;
+	}
+
+	$handler = null;
+
+	if ( function_exists( 'WC' ) ) {
+		$woocommerce = WC();
+		$handler     = is_object( $woocommerce ) && isset( $woocommerce->session ) ? $woocommerce->session : null;
+	}
+
+	if ( ! is_object( $handler ) && class_exists( '\\WC_Session_Handler' ) ) {
+		$handler = new \WC_Session_Handler();
+	}
+
+	if ( ! is_object( $handler ) || ! method_exists( $handler, 'delete_session' ) ) {
+		return false;
+	}
+
+	$handler->delete_session( (string) $user_id );
+
+	foreach ( array_keys( (array) get_user_meta( $user_id ) ) as $key ) {
+		if ( 0 === strpos( (string) $key, WC_PERSISTENT_CART_PREFIX ) && ! clear_user_meta_checked( $user_id, (string) $key ) ) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/**
+ * End every way into an account that predates its SSO sign-in, once
+ * (PA-vip-sso-234). An account VIP SSO did not create (WooCommerce, Newspack, an
+ * unconfirmed email change) may be held by whoever made it, and this sign-in
+ * is about to give it the employee's role. Keyed on TAKEOVER_META, not on a
+ * binding write, so every path that signs such an account in is covered:
+ * a direct or deferred first-login bind, the settled repair, the transient
+ * NameID that binds nothing, binding mode off, and a bind whose reset never
+ * finished.
+ *
+ * Runs at the end of enforce_binding(), inside `wpsimplesaml_match_user`
+ * before upstream issues this sign-in's auth cookie and after every binding
+ * check has passed, so the SSO session is created afterward and is the only
+ * one left (its `vip_saml` and `vip_saml_site` flags are written when it is
+ * created). Steps (reset_steps()), each checked: all sessions, the pending
+ * two-factor challenge, two-factor enrollment, the password (random, no mail),
+ * application passwords, a pending email change, the Jetpack user connection,
+ * the WooCommerce customer session and saved cart. The mark is written only
+ * after every step succeeded. A step that fails writes
+ * `identity_credentials_reset_failed`, leaves no mark and refuses this
+ * sign-in; the next one tries again.
+ */
+function reset_unmarked_account() {
+	$account = resolved_account();
+
+	if ( ! $account instanceof \WP_User || (int) $account->ID < 1 ) {
+		return;
+	}
+
+	$id = (int) $account->ID;
+
+	if ( credentials_settled( $id ) ) {
+		return;
+	}
+
+	$source = MODE_OFF === binding_mode() ? 'off' : signin_path();
+	$path   = '';
+
+	// Both first-login paths log `first_login`; the deferred one is noted in `path`.
+	if ( 'deferred' === $source ) {
+		$source = 'first_login';
+		$path   = 'deferred';
+	}
+
+	$done = array();
+	$skip = array();
+
+	foreach ( reset_steps() as $step => $run ) {
+		try {
+			$result = $run( $id );
+		} catch ( \Throwable $e ) {
+			$result = false;
+		}
+
+		if ( true === $result ) {
+			$done[] = $step;
+		} elseif ( is_string( $result ) ) {
+			$skip[] = $result;
+		} elseif ( false === $result ) {
+			log_event(
+				'identity_credentials_reset_failed',
+				array(
+					'user_id' => $id,
+					'step'    => $step,
+				)
+			);
+
+			refuse( 'identity_mismatch', $id, array( 'detail' => 'credentials_reset_failed' ) );
+
+			return;
+		}
+	}
+
+	if ( ! mark_credentials_settled( $id ) ) {
+		log_event(
+			'identity_credentials_reset_failed',
+			array(
+				'user_id' => $id,
+				'step'    => 'mark',
+			)
+		);
+
+		refuse( 'identity_mismatch', $id, array( 'detail' => 'credentials_reset_failed' ) );
+
+		return;
+	}
+
+	$line = array(
+		'user_id' => $id,
+		'source'  => $source,
+		'steps'   => $done,
+	);
+
+	if ( $skip ) {
+		$line['skipped'] = $skip;
+	}
+
+	if ( '' !== $path ) {
+		$line['path'] = $path;
+	}
+
+	log_event( 'identity_credentials_reset', $line );
 }
 
 /**
@@ -4569,6 +4943,8 @@ function evaluate_binding( $user, $email, $write, array $attributes = array() ) 
 			refuse( 'identity_mismatch', $id, array( 'detail' => 'name_id_format' ) );
 		}
 
+		signin_path( 'transient' );
+
 		return $user;
 	}
 
@@ -4608,6 +4984,9 @@ function evaluate_binding( $user, $email, $write, array $attributes = array() ) 
 		}
 
 		if ( 'bound' === $outcome ) {
+			// An operator's approval is deliberate trust: no reset (TAKEOVER_META).
+			mark_credentials_settled( $id );
+
 			return $user;
 		}
 
@@ -4673,7 +5052,7 @@ function evaluate_binding( $user, $email, $write, array $attributes = array() ) 
 		return $user;
 	}
 
-	if ( ! write_binding( $id, $asserted['hash'], 'first_login', false, $idp, certs_to_record( $certs ), cert_source( $certs ) ) ) {
+	if ( ! write_first_login_binding( $id, $asserted['hash'], $idp, $certs ) ) {
 		settle_failed_write( $id, $asserted['hash'], $idp, $certs );
 	}
 
@@ -4696,6 +5075,12 @@ function evaluate_binding( $user, $email, $write, array $attributes = array() ) 
  * @param array    $attributes Unused.
  */
 function bind_created_account( $user, $attributes = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- hook callback: WordPress passes the filter's or action's full argument list.
+	// SSO made this account, so nothing predates it: marked at creation in every binding mode, bound or not,
+	// so no later sign-in (after an unbind, say) resets it.
+	if ( $user instanceof \WP_User ) {
+		mark_credentials_settled( (int) $user->ID );
+	}
+
 	if ( ! $user instanceof \WP_User || MODE_OFF === binding_mode() ) {
 		return;
 	}

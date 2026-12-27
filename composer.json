@@ -1,7 +1,7 @@
 {
     "name": "wpvip/vip-sso",
     "description": "WordPress VIP integration layer for humanmade/wp-simple-saml. Upstream is vendored, pinned, and never modified.",
-    "version": "0.18.3",
+    "version": "0.18.4",
     "type": "wordpress-plugin",
     "license": "GPL-3.0-or-later",
     "repositories": [
@@ -47,6 +47,7 @@
                 "PKSA-qm13-mzrz-mrcy": "Accepted risk, mitigated in the plugin: docs/SECURITY-REVIEW.md, Dependency advisories. Medium RSA-1.5 oracle: has_unsafe_key_transport() accepts only RSA-OAEP.",
                 "PKSA-s8y7-2chw-1rg9": "Accepted risk, mitigated in the plugin: docs/SECURITY-REVIEW.md, Dependency advisories. Medium CBC padding oracle: CBC decrypted only under a verified root signature; VIP_SAML_REQUIRE_AES_GCM refuses it.",
                 "PKSA-3ppy-xmkz-gb4w": "Accepted risk, mitigated in the plugin: docs/SECURITY-REVIEW.md, Dependency advisories. Medium XXE on PHP < 8: plugin requires PHP 8.2 and refuses a DOCTYPE.",
+                "PKSA-1bgf-nzsf-d6wx": "Accepted risk, mitigated in the plugin: docs/SECURITY-REVIEW.md, Dependency advisories. High empty HMAC key accepted (no fixed release): HMAC is refused before verification, only RSA and ECDSA pass screen_signature_algorithms().",
                 "PKSA-jw3d-1qpm-mz68": "Accepted risk, mitigated in the plugin: docs/SECURITY-REVIEW.md, Dependency advisories. Low entity reference hash skip: DOCTYPE and entity declarations refused."
             }
         }
