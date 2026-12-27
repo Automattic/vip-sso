@@ -102,6 +102,7 @@ class IdentityBindingTest extends TestCase {
 		$GLOBALS['__wp_super_admins']    = [];
 		$GLOBALS['__wp_is_multisite']    = false;
 		$GLOBALS['__wp_write_calls']     = [];
+		$GLOBALS['__wp_mark_writes']     = 0;
 		$GLOBALS['__wp_meta_value_scans'] = 0;
 		$GLOBALS['__wp_roles']           = self::$default_roles ?: $GLOBALS['__wp_roles'];
 		$GLOBALS['__saml_instance']      = false;
@@ -124,6 +125,39 @@ class IdentityBindingTest extends TestCase {
 			public function getNameId() { return $this->value; }
 			public function getNameIdFormat() { return $this->format; }
 		};
+	}
+
+	/**
+	 * Give an account the takeover mark without recording a write: the account
+	 * models one the plugin has already seen sign in (_vip_sso_takeover). The
+	 * tests that pin the exact writes of a sign-in are about the binding, not
+	 * the one-time credential reset, which FirstLoginCredentialResetTest owns.
+	 */
+	private function settled( int $user_id ): void {
+		$GLOBALS['__wp_user_meta'][ $user_id ]['_vip_sso_takeover'] = time();
+	}
+
+	/**
+	 * The writes that are not the takeover mark. Only the mark's own update_user_meta() calls are dropped
+	 * (the bootstrap counts them by key), so a stray update_user_meta() from the binding code still shows.
+	 */
+	private function binding_writes(): array {
+		$marks = (int) $GLOBALS['__wp_mark_writes'];
+
+		return array_values(
+			array_filter(
+				$this->writes(),
+				static function ( $call ) use ( &$marks ) {
+					if ( 'update_user_meta' === $call && $marks > 0 ) {
+						--$marks;
+
+						return false;
+					}
+
+					return true;
+				}
+			)
+		);
 	}
 
 	/** Meta write calls since the last reset, by function name. */
@@ -1077,6 +1111,7 @@ class IdentityBindingTest extends TestCase {
 		$this->install_chain();
 		$this->administrator();
 		$this->bind_raw( 3, 'opaque-admin' );
+		$this->settled( 3 );
 		$GLOBALS['__wp_write_calls']     = [];
 		$GLOBALS['__wp_get_users_calls'] = 0;
 
@@ -1239,6 +1274,7 @@ class IdentityBindingTest extends TestCase {
 	public function test_a_non_administrator_binds_on_its_first_sign_in_and_a_later_different_identity_is_refused(): void {
 		$this->install_chain();
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->settled( 4 );
 
 		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
 
@@ -1296,11 +1332,12 @@ class IdentityBindingTest extends TestCase {
 	public function test_a_transient_name_id_for_a_non_administrator_signs_in_unbound_and_writes_nothing(): void {
 		$this->install_chain();
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->settled( 4 );
 
 		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'session-1', self::TRANSIENT );
 
 		$this->assert_passed( $error, $log );
-		$this->assertArrayNotHasKey( 4, $GLOBALS['__wp_user_meta'], 'a per-session value would lock the account out next time' );
+		$this->assertSame( [ '_vip_sso_takeover' ], array_keys( $GLOBALS['__wp_user_meta'][4] ), 'nothing but the mark: a per-session value would lock the account out next time' );
 		$this->assertSame( [], $this->writes() );
 	}
 
@@ -1364,6 +1401,8 @@ class IdentityBindingTest extends TestCase {
 		$this->administrator();
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
 		$this->bind_raw( 4, 'opaque-editor' );
+		$this->settled( 3 );
+		$this->settled( 4 );
 		putenv( self::NAME . '=off' );
 
 		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
@@ -1402,6 +1441,7 @@ class IdentityBindingTest extends TestCase {
 		$this->install_chain();
 		$this->administrator();
 		$hash = $this->bind_raw( 3, 'opaque-admin', self::EMAIL_FORMAT, '1' );
+		$this->settled( 3 );
 		$GLOBALS['__wp_write_calls'] = [];
 
 		[ , $error, $log ] = $this->sign_in( self::ADMIN, 'opaque-admin' );
@@ -1519,6 +1559,7 @@ class IdentityBindingTest extends TestCase {
 	public function test_the_second_registration_does_no_work_for_an_account_already_evaluated(): void {
 		$this->install_chain();
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->settled( 4 );
 
 		$log = self::audit_log_of( function () {
 			reset_request_state();
@@ -1811,7 +1852,10 @@ class IdentityBindingTest extends TestCase {
 		$this->assertSame( name_id_hash( 'opaque-new', self::EMAIL_FORMAT ), $this->bound_to( 20 ) );
 		$this->assertMatchesRegularExpression( '/^created:\d+$/', $GLOBALS['__wp_user_meta'][20][ '_vip_saml_nid_' . $this->bound_to( 20 ) ] );
 		$this->assertStringContainsString( '"event":"identity_bound","user_id":20,"source":"created"}', $log );
-		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'two writes, as 0.6.0 made at the cookie' );
+		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->binding_writes(), 'two binding writes, as 0.6.0 made at the cookie' );
+		$this->assertGreaterThan( 0, (int) $GLOBALS['__wp_user_meta'][20]['_vip_sso_takeover'], 'and the account is marked at creation' );
+		// Two mark writes, pinned as they are: bind_created_account() marks first, then the 'created' bind marks again (same key, same outcome).
+		$this->assertSame( 2, $GLOBALS['__wp_mark_writes'], 'the mark is written twice at a bound creation' );
 
 		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-new' );
 		$this->assert_passed( $error, $log );
@@ -1863,7 +1907,9 @@ class IdentityBindingTest extends TestCase {
 
 		$this->assertNull( $error );
 		$this->assertNull( $this->bound_to( 20 ) );
-		$this->assertSame( [], $this->writes() );
+		$this->assertSame( [], $this->binding_writes() );
+		$this->assertGreaterThan( 0, (int) $GLOBALS['__wp_user_meta'][20]['_vip_sso_takeover'], 'the mark is the only write: an account SSO created is never reset' );
+		$this->assertSame( 1, $GLOBALS['__wp_mark_writes'], 'the mark is written once when nothing is bound' );
 	}
 
 	public function test_a_transient_name_id_for_a_new_account_mapped_to_administrator_is_refused_after_creation(): void {
@@ -1912,7 +1958,9 @@ class IdentityBindingTest extends TestCase {
 
 		bind_created_account( new WP_User( 20, 'new.person@corp.example' ), [] );
 
-		$this->assertSame( [], $this->writes() );
+		$this->assertSame( [], $this->binding_writes() );
+		$this->assertGreaterThan( 0, (int) $GLOBALS['__wp_user_meta'][20]['_vip_sso_takeover'], 'the mark is the only write, in every mode' );
+		$this->assertSame( 1, $GLOBALS['__wp_mark_writes'], 'the mark is written once when nothing is bound' );
 		$this->assertNull( $this->bound_to( 20 ) );
 	}
 
@@ -1942,6 +1990,7 @@ class IdentityBindingTest extends TestCase {
 	public function test_a_first_sign_in_is_two_writes_in_all_and_the_next_is_none(): void {
 		$this->install_chain();
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->settled( 4 );
 
 		$this->sign_in_through_the_cookie( 'editor@corp.example', 'opaque-editor', 4 );
 		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->writes(), 'the same two rows 0.6.0 wrote' );
@@ -1966,6 +2015,7 @@ class IdentityBindingTest extends TestCase {
 	public function test_a_legacy_account_gets_no_new_binding_and_an_index_row_if_it_lacked_one(): void {
 		$this->install_chain();
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->settled( 4 );
 		$hash = name_id_hash( 'opaque-editor', self::EMAIL_FORMAT );
 		$GLOBALS['__wp_user_meta'][4][ self::KEY ] = $hash; // an earlier version, before the indexed key
 
@@ -2037,6 +2087,7 @@ class IdentityBindingTest extends TestCase {
 	public function test_with_no_matcher_the_email_matched_account_is_bound_at_19(): void {
 		$this->install_chain();
 		$this->user( 4, 'editor@corp.example', [ 'editor' ] );
+		$this->settled( 4 );
 
 		[ , $error, $log ] = $this->sign_in( 'editor@corp.example', 'opaque-editor' );
 

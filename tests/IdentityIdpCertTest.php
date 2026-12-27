@@ -277,6 +277,11 @@ class IdentityIdpCertTest extends TestCase {
 		return $user;
 	}
 
+	/** The takeover mark, without a recorded write: an account the plugin has already seen sign in. These tests pin a sign-in's exact writes; the one-time reset is FirstLoginCredentialResetTest's subject. */
+	private function settled( int $user_id ): void {
+		$GLOBALS['__wp_user_meta'][ $user_id ]['_vip_sso_takeover'] = time();
+	}
+
 	private function writes(): array {
 		return array_values( array_filter(
 			$GLOBALS['__wp_write_calls'],
@@ -470,6 +475,7 @@ class IdentityIdpCertTest extends TestCase {
 
 	public function test_the_same_cert_still_signs_in_and_writes_nothing(): void {
 		$this->bound_user( 7, 'a' );
+		$this->settled( 7 );
 		$this->verified_by( [ 'a' ], self::assertion_signed_by( 'a', self::USER ) );
 
 		[ $code, $log ] = $this->sign_in();
@@ -844,6 +850,7 @@ class IdentityIdpCertTest extends TestCase {
 	public function test_rule_3_a_second_sign_in_by_the_extra_leaves_the_set_alone_and_the_primary_is_then_refused( string $mode ): void {
 		$this->site_mode( $mode );
 		$this->bound_user( 7, 'b' );
+		$this->settled( 7 );
 		$this->verified_by( [ 'a', 'b' ], self::assertion_signed_by( 'b', self::USER ), self::USER, self::EMAIL_FORMAT, self::IDP, false );
 
 		[ $code, $log ] = $this->sign_in();

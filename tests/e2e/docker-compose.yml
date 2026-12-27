@@ -572,6 +572,41 @@ services:
       - *mu-volume
     entrypoint: ["tail", "-f", "/dev/null"]
 
+  # --- Shop instance (port 8108): WooCommerce 'My account' and checkout account creation
+  # on, so an account can exist outside SSO before an employee's first SSO sign-in
+  # (shop-first-sign-in-bind.spec.js, PA-vip-sso-234). WooCommerce is the pinned
+  # release run.sh fetches once at stack build into ./.woocommerce (woocommerce/woocommerce.pin,
+  # woocommerce-instance.sh) and mounts read-only here and in the sidecar.
+  wordpress-shop:
+    image: *wp-image
+    depends_on: *wp-depends-on-mysql
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_shop_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHOP:-}
+    volumes:
+      - wordpress_data_shop:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./.woocommerce/woocommerce:/var/www/html/wp-content/plugins/woocommerce:ro
+    ports:
+      - "8108:80"
+
+  cli-shop:
+    image: *cli-image
+    depends_on:
+      - wordpress-shop
+    environment:
+      <<: *wp-db-env
+      WORDPRESS_TABLE_PREFIX: wp_shop_
+      WORDPRESS_CONFIG_EXTRA: ${WORDPRESS_CONFIG_EXTRA_SHOP:-}
+    volumes:
+      - wordpress_data_shop:/var/www/html
+      - *plugin-volume
+      - *mu-volume
+      - ./.woocommerce/woocommerce:/var/www/html/wp-content/plugins/woocommerce:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
   # --- Cache instance (port 8103): a SUBDIRECTORY multisite in
   # per-site mode (main site localhost:8103/, second site localhost:8103/second/;
   # the two share the host-wide binding cookie, as on 8101) with a PERSISTENT
@@ -847,6 +882,7 @@ volumes:
   wordpress_data_multiidp:
   wordpress_data_store:
   wordpress_data_defaults:
+  wordpress_data_shop:
   wordpress_data_cache:
   wordpress_data_shib:
   wordpress_data_entra:

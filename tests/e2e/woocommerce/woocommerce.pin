@@ -1,0 +1,10 @@
+# The WooCommerce release the shop instance (8108) runs. Read by run.sh and woocommerce-instance.sh.
+# run.sh fails closed, before anything starts, while WC_SHA256 is UNPINNED, and it refuses a download
+# whose SHA-256 differs from the one below.
+#
+# To pin (once, online, by a person): bash tests/e2e/woocommerce/pin-woocommerce.sh [version]
+# It downloads the release zip from downloads.wordpress.org, prints its SHA-256 for you to compare with
+# the release page, and writes both lines below. Commit the result. The version below was chosen
+# without being downloaded; if wordpress.org has no such release, pass another version to the script.
+WC_VERSION=11.4.1
+WC_SHA256=6070f03b539574e8f74e1fecbe46f310f8319bdc5b75e67f2c080c1f0834b478

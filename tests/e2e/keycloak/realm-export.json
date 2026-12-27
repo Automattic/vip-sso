@@ -233,6 +233,60 @@
       "groups": [
         "/CMS-Admins"
       ]
+    },
+    {
+      "username": "shop-employee",
+      "email": "shop-employee@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Shopa",
+      "lastName": "Employee",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    },
+    {
+      "username": "shop-checkout-employee",
+      "email": "shop-checkout-employee@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Checka",
+      "lastName": "Out",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
+    },
+    {
+      "username": "shop-rebind-user",
+      "email": "shop-rebind-user@example.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Rebin",
+      "lastName": "Dee",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "editor-pass",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/CMS-Editors"
+      ]
     }
   ],
   "clients": [
@@ -759,6 +813,50 @@
         }
       ],
       "frontchannelLogout": true
+    },
+    {
+      "clientId": "http://localhost:8108/",
+      "protocol": "saml",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "redirectUris": [
+        "http://localhost:8108/sso/*"
+      ],
+      "attributes": {
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.client.signature": "false",
+        "saml.authnstatement": "true",
+        "saml_name_id_format": "email",
+        "saml_force_name_id_format": "true",
+        "saml_assertion_consumer_url_post": "http://localhost:8108/sso/verify"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "saml",
+          "protocolMapper": "saml-group-membership-mapper",
+          "config": {
+            "attribute.name": "groups",
+            "friendly.name": "groups",
+            "single": "true",
+            "full.path": "false"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "attribute.name": "email",
+            "user.attribute": "email",
+            "friendly.name": "email"
+          }
+        }
+      ],
+      "frontchannelLogout": false,
+      "description": "Shop instance (WooCommerce): PA-vip-sso-234 first-sign-in bind"
     }
   ],
   "groups": [

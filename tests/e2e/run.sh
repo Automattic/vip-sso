@@ -30,6 +30,13 @@ if grep -q '^SSP_SHA256=UNPINNED' "$SCRIPT_DIR/lookalike/ssp.pin"; then
 	exit 1
 fi
 
+# The shop instance's WooCommerce is fetched at stack build from a pinned release; fail before
+# anything starts when the pin has not been made (woocommerce/pin-woocommerce.sh, once, online).
+if grep -q '^WC_SHA256=UNPINNED' "$SCRIPT_DIR/woocommerce/woocommerce.pin"; then
+	echo "WooCommerce is not pinned: run tests/e2e/woocommerce/pin-woocommerce.sh once, online, and commit woocommerce/woocommerce.pin" >&2
+	exit 1
+fi
+
 WORK=$(mktemp -d)
 
 # VIP's real mu-plugins, pinned. The built repo resolves upstream's
@@ -260,6 +267,9 @@ define( 'VIP_SAML_MANAGE_ROLES', true );
 # Look-alike IdPs (8220) and their four WordPress instances (8210 to 8213); see the file.
 . "$SCRIPT_DIR/lookalike-instance.sh"
 
+# Shop instance (port 8108, WooCommerce account registration on); see the file.
+. "$SCRIPT_DIR/woocommerce-instance.sh"
+
 # The same test-only header stands in for the edge here, so ui-force-redirect.spec.js
 # can send proxied requests to a site forced from the settings screen.
 export WORDPRESS_CONFIG_EXTRA_UICONFIG="
@@ -323,9 +333,12 @@ prepare_shibboleth
 echo "--- building the cache instance image (the pinned WordPress image + the memcached extension) ---"
 docker compose build wordpress-cache cli-cache
 
+# The one WooCommerce download of the run (cached in tests/e2e/.woocommerce); the shop instance mounts it.
+fetch_woocommerce
+
 echo "--- starting all wordpress instances ---"
-docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store wordpress-cache wordpress-defaults wordpress-shib wordpress-entra wordpress-adfs wordpress-google wordpress-auth0 wordpress-multiidp
-docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store cli-cache cli-defaults cli-shib cli-entra cli-adfs cli-google cli-auth0 cli-multiidp
+docker compose up -d wordpress wordpress-forced wordpress-killswitch wordpress-multisite wordpress-uiconfig wordpress-signed wordpress-dashboard wordpress-config wordpress-persite wordpress-sharedcookie wordpress-store wordpress-cache wordpress-defaults wordpress-shib wordpress-entra wordpress-adfs wordpress-google wordpress-auth0 wordpress-multiidp wordpress-shop
+docker compose up -d cli cli-forced cli-killswitch cli-multisite cli-uiconfig cli-signed cli-dashboard cli-config cli-persite cli-sharedcookie cli-store cli-cache cli-defaults cli-shib cli-entra cli-adfs cli-google cli-auth0 cli-multiidp cli-shop
 
 # The local administrator is "e2e-admin", not "admin": VIP's security.php
 # refuses logins for the username "admin" outright.
@@ -395,6 +408,8 @@ setup_sharedcookie > "$WORK/setup-cli-sharedcookie.log" 2>&1 &
 pids+=($!); names+=("cli-sharedcookie")
 setup_cache > "$WORK/setup-cli-cache.log" 2>&1 &
 pids+=($!); names+=("cli-cache")
+setup_shop > "$WORK/setup-cli-shop.log" 2>&1 &
+pids+=($!); names+=("cli-shop")
 failed=0
 for i in "${!pids[@]}"; do
 	if ! wait "${pids[$i]}"; then
@@ -412,7 +427,7 @@ done
 # functions above already address); sso-login.spec.js checks it.
 echo "--- turning avatars off on every instance (no gravatar host in wp-admin) ---"
 for target in "cli" "cli-forced" "cli-killswitch" "cli-uiconfig" "cli-signed" "cli-dashboard" "cli-config" "cli-store" "cli-defaults" \
-	"cli-entra" "cli-adfs" "cli-google" "cli-auth0" "cli-multiidp" \
+	"cli-entra" "cli-adfs" "cli-google" "cli-auth0" "cli-multiidp" "cli-shop" \
 	"cli-multisite" "cli-multisite --url=http://sub.localhost:8094/" \
 	"cli-persite" "cli-persite --url=http://sub.localhost:8100/" \
 	"cli-sharedcookie" "cli-sharedcookie --url=http://localhost:8101/forced/" \
@@ -435,7 +450,7 @@ echo "--- verifying SP metadata endpoints respond ---"
 # endpoint only works once ui-configured-idp.spec.js configures it. 8097
 # (leftover Dashboard settings) has no IdP at all, and neither do the per-site
 # instances (8100, 8101, 8103: the specs store each site's IdP).
-for port in 8090 8092 8094 8096 8098 8102 8106 8210 8211 8212 8213 8107; do
+for port in 8090 8092 8094 8096 8098 8102 8106 8210 8211 8212 8213 8107 8108; do
 	# Read the whole body first: with pipefail, `curl | grep -q` fails when grep
 	# exits on its first match and curl is still writing (SIGPIPE, exit 23).
 	sp_metadata="$(curl -sf "http://localhost:${port}/sso/metadata/" || true)"

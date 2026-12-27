@@ -219,7 +219,7 @@ runtime_config:
       help: Extra hosts sign-in may hand off to, besides the network's own sites.
 
 release:
-  plugin_version: 0.18.3
+  plugin_version: 0.18.4
   version_strategy: latest
   migration_required: false
-  changelog: Patch release for two-factor after SSO. One enroll reading no longer moves the two-factor turn-on time, and a factor set up on a site in enroll mode keeps counting there after a short enroll window. Setup pass, identity provider and authenticator confirm notices show only after the action that earned them, on that site. The identity provider registry applies the metadata filter once per request. No schema change.
+  changelog: Security patch release. The first SSO sign-in of an account made outside SSO ends, once, everything the account held before it (sessions, password, application passwords, two-factor enrollment, a pending email change, and the Jetpack and WooCommerce links) before the SSO session is issued. Accounts bound before 0.18.4 are reset once at their next sign-in. No schema change.

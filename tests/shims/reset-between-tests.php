@@ -93,7 +93,7 @@ final class VipSsoResetBetweenTests implements AfterTestHook {
 		// turned network mode on for SignInCookieBindingTest (seed 123456789).
 		// Back to the bootstrap defaults; nothing registers any of them at load
 		// time or in setUpBeforeClass().
-		foreach ( [ '__wp_filters', '__wp_removed_actions', '__wp_options', '__wp_site_options', '__wp_users', '__wp_super_admins', '__wp_blogs_of_user', '__wp_user_meta', '__wp_site_transients', '__wp_transients', '__wp_sessions', '__wp_redirects', '__wp_cookies_set', '__wp_write_calls', '__wp_cron', '__wp_cron_blog', '__wp_get_home_url_calls', '__wp_destroyed_all' ] as $store ) {
+		foreach ( [ '__wp_filters', '__wp_removed_actions', '__wp_options', '__wp_site_options', '__wp_users', '__wp_super_admins', '__wp_blogs_of_user', '__wp_user_meta', '__wp_site_transients', '__wp_transients', '__wp_sessions', '__wp_redirects', '__wp_cookies_set', '__wp_write_calls', '__wp_cron', '__wp_cron_blog', '__wp_get_home_url_calls', '__wp_destroyed_all', '__reset_fail', '__meta_delete_blocked', '__wp_password_sets', '__wp_app_passwords_deleted', '__wc_sessions_deleted' ] as $store ) {
 			$GLOBALS[ $store ] = [];
 		}
 

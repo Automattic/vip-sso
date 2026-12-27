@@ -27,3 +27,6 @@ tests/e2e/.shib-idp-metadata.xml
 
 # Okta e2e (tests/e2e-okta/): state file with IdP values and generated test passwords (mode 0600)
 tests/e2e-okta/.state/
+
+# e2e: the pinned WooCommerce release run.sh fetches at stack build (tests/e2e/woocommerce/woocommerce.pin)
+tests/e2e/.woocommerce/
