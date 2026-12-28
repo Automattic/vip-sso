@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Internal
+
+- An account SSO creates gets the takeover mark (`_vip_sso_takeover`) once, at creation, instead of a second time when its `created` binding is written. Same key, same outcome. (0.18.4 follow-up R2-10)
+
 ## 0.18.4 - 2026-12-27
 
 A patch release for one security finding reported through HackerOne: an account made outside SSO could keep its sessions and credentials after its first SSO sign-in. No schema change and no new table.

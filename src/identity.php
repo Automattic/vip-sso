@@ -2849,8 +2849,9 @@ function write_binding( $user_id, $hash, $source, $replace = false, $idp = '', $
 	// the closure returned, the rows are settled under a fresh lock and that decides.
 	$bound = lost_binding_lock( $user_id ) ? reconcile_lost_lock( $user_id, $hash, $source, $idp, $cert, $cert_source ) : true === $written;
 
-	// An operator's bind and an SSO-created account are deliberate trust: no reset (TAKEOVER_META).
-	if ( $bound && in_array( $source, array( 'operator', 'created' ), true ) ) {
+	// An operator's bind is deliberate trust: no reset (TAKEOVER_META). An SSO-created account is already
+	// marked by bind_created_account() before it binds, so it is not marked again here.
+	if ( $bound && 'operator' === $source ) {
 		mark_credentials_settled( $user_id );
 	}
 
