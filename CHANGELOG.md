@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.18.5 - 2026-12-28
+
+A maintenance release with one internal change and no change in behavior. No schema change and no new table.
 
 ### Internal
 
