@@ -1854,8 +1854,8 @@ class IdentityBindingTest extends TestCase {
 		$this->assertStringContainsString( '"event":"identity_bound","user_id":20,"source":"created"}', $log );
 		$this->assertSame( [ 'add_user_meta', 'add_user_meta' ], $this->binding_writes(), 'two binding writes, as 0.6.0 made at the cookie' );
 		$this->assertGreaterThan( 0, (int) $GLOBALS['__wp_user_meta'][20]['_vip_sso_takeover'], 'and the account is marked at creation' );
-		// Two mark writes, pinned as they are: bind_created_account() marks first, then the 'created' bind marks again (same key, same outcome).
-		$this->assertSame( 2, $GLOBALS['__wp_mark_writes'], 'the mark is written twice at a bound creation' );
+		// One mark write: bind_created_account() marks at creation; the 'created' bind does not mark again.
+		$this->assertSame( 1, $GLOBALS['__wp_mark_writes'], 'the mark is written once at a bound creation' );
 
 		[ , $error, $log ] = $this->sign_in( 'new.person@corp.example', 'opaque-new' );
 		$this->assert_passed( $error, $log );
