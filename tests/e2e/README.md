@@ -161,7 +161,7 @@ Add users/groups here for new test scenarios; keep each test's user distinct fro
 
 | Image | Version | Digest | Pinned |
 |---|---|---|---|
-| `wordpress` (web) | WordPress 7.1 (7.1.2) on PHP 8.2.34 | `sha256:5cbb0456...` | 2026-12-27, bumped from 7.1.0 for the WP < 7.1.2 core advisory (WPScan) |
+| `wordpress` (web) | WordPress 7.2 (7.2.0) on PHP 8.2 | `sha256:ba9655c8...` | 2026-12-30, bumped from 7.1.2 (WPScan: 46 core advisories fixed by 7.1.3 to 7.1.5; 7.2.0 is the current release) |
 | `wordpress` (WP-CLI) | WP-CLI 2.12.0 on PHP 8.2.33 | `sha256:837d55d0...` | 2026-10-01, same run |
 | `mariadb` | MariaDB 12.3.3 | `sha256:2bdff153...` | 2026-10-03, the image the `lts` tag resolved to (SEC-P5) |
 | `quay.io/keycloak/keycloak` | Keycloak 26.0.8 | `sha256:09a381c7...` | 2026-10-03, the image the `26.0` tag resolved to (SEC-P5) |
